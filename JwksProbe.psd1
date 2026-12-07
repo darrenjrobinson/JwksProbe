@@ -8,7 +8,7 @@
     Description       = 'Find which OIDC apps and Entra ID Enterprise Application integrations will break when an identity provider adds post-quantum (ML-DSA) keys to its JWKS. Lints published JWK Sets (RFC 7517/7518) and tests JWT verifiers for ossification (rejecting the whole key set over one key they do not understand) using the jwt-ossification-tests suite. Built-in verifiers for a strict reference implementation and Microsoft.IdentityModel.'
     PowerShellVersion = '7.2'
     CompatiblePSEditions = @('Core')
-    FunctionsToExport = @('Get-JwksKey', 'Test-JwksPublisher', 'Get-JwksTestCase', 'Test-JwksOssification', 'Install-JwksProbeDependency')
+    FunctionsToExport = @('Get-JwksKey', 'Test-JwksPublisher', 'Get-JwksTestCase', 'Test-JwksOssification', 'Install-JwksProbeDependency', 'New-JwksPqcReport')
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @()

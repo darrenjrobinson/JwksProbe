@@ -1,0 +1,6 @@
+Name,Vendor,Owner,Protocol,Verifier,VerifierStatus,LastReviewed,Notes
+Contoso HR Portal,Contoso Software,HR IT,OIDC,,Ossified,2026-11-02,Vendor confirmed whole-set rejection; fix due Q2
+Payroll API,Internal,Platform Engineering,OAuth,Microsoft.IdentityModel,,2026-11-20,ASP.NET Core JWT bearer; status taken from the weekly test
+Field Service App,Fabrikam,Operations,OIDC,,Compliant,2026-10-14,Vendor shared Test-JwksOssification summary
+Expenses,Northwind,Finance,SAML,,,,SAML: trusts federation metadata certificate
+CRM,Adventure Works,Sales Ops,OIDC,,,,Questionnaire sent

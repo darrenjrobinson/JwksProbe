@@ -78,6 +78,7 @@ What JwksProbe gives an Entra admin or app owner:
 | `Get-JwksTestCase` | Loads the [jwt-ossification-tests](https://github.com/cjpatton/jwt-ossification-tests) suite: 60 cases, each a JWKS, a JWT, and the expected `verify`/`reject`. |
 | `Test-JwksOssification` | Runs the suite against a verifier and classifies each deviation. |
 | `Install-JwksProbeDependency` | Downloads Microsoft.IdentityModel.* from nuget.org, checks each package against nuget.org's published SHA-512, and caches it. The hash comes from the same host as the package, so it detects corruption, not a compromised nuget.org. |
+| `New-JwksPqcReport` | Builds a post-quantum readiness report for management: an HTML page plus a JSON snapshot. It covers the identity providers you depend on, the verifiers you test and your application register, and shows what changed since the last run. Designed to run weekly. |
 
 ### Verifiers
 
@@ -95,6 +96,60 @@ What JwksProbe gives an Entra admin or app owner:
 | `Pass` | Same outcome as an RFC-compliant relying party. |
 | `Ossified` | Should have verified, but rejected. The verifier choked on something it should have ignored or skipped. |
 | `Unsafe` | Should have rejected, but verified. The verifier accepted a token that the RFC key-selection or algorithm policy rules out. Read the case before calling it a vulnerability; some of these are policy laxity rather than forgery. |
+
+## Weekly PQC report for management
+
+`New-JwksPqcReport` turns the checks above into one report you can run on a schedule and send upwards. Each run:
+
+1. **Fetches and lints each identity provider's key set once:** Entra tenants, other OIDC issuers, app-specific JWKS URIs and files. It records whether post-quantum keys are published yet.
+2. **Tests verifiers.** It runs built-in verifiers (`-Verifier`) and summarises results you pass in from `Test-JwksOssification -ScriptBlock` / `-Command` (`-OssificationResult`). A verifier is **PQC-ready** when it passes every post-quantum (A*) case. Failures on other unknown key types (B*) are reported separately as Amber.
+3. **Rates each application** in your register as Ready, At risk, Not assessed, Review or Not applicable.
+4. **Compares with last week's JSON** and lists what changed. The headline change is the day a provider starts publishing ML-DSA keys.
+5. **Sets an overall status:**
+   - **Red:** something will fail sign-in when post-quantum keys are published, or a provider leaks key material.
+   - **Amber:** needs attention.
+   - **Green:** nothing to act on.
+
+```powershell
+Install-JwksProbeDependency     # once, for -Verifier MicrosoftIdentityModel
+New-JwksPqcReport -TenantId contoso.onmicrosoft.com `
+    -Issuer https://token.actions.githubusercontent.com `
+    -Verifier MicrosoftIdentityModel `
+    -ApplicationRegister ./application-register.csv `
+    -OutputPath ./pqc-reports -Organization 'Contoso'
+```
+
+```text
+GeneratedAt       : 2026-12-07T21:44:44.5721562Z
+Status            : Red
+Reasons           : [Red] 1 application(s) use a verifier that will fail when post-quantum keys are published: Contoso HR Portal.
+                    [Amber] Verifier 'Microsoft.IdentityModel 8.25.0.0' tolerates today's post-quantum keys but rejects whole
+                    key sets over 1 other unknown key type case(s). A future key type could still break it.
+                    [Amber] Verifier 'Microsoft.IdentityModel 8.25.0.0' rejects valid tokens in 8 key-selection case(s); ...
+                    [Amber] Verifier 'Microsoft.IdentityModel 8.25.0.0' accepts 6 token(s) an RFC-compliant verifier would reject ...
+                    [Amber] 1 in-scope application(s) have not been assessed. ...
+                    [Amber] 1 application(s) tolerate post-quantum keys but need review: ...
+PostQuantumKeys   : 0
+VerifiersPqcReady : 1 / 1
+ApplicationsReady : 1 / 4 (at risk 1, not assessed 1)
+Changes           : 0
+HtmlPath          : C:\pqc-reports\JwksPqcReport-2026-12-07-214444.html
+JsonPath          : C:\pqc-reports\JwksPqcReport-2026-12-07-214444.json
+```
+
+That run used the [example register](Examples/application-register.csv). Payroll API names `Microsoft.IdentityModel` as its verifier, so it picked up this week's result: Review (B04). Contoso HR Portal is At risk because the vendor reported an ossified verifier.
+
+The application register is a CSV you maintain (see [Examples/application-register.csv](Examples/application-register.csv)). Only `Name` is required:
+
+| Column | Meaning |
+| --- | --- |
+| `Name`, `Vendor`, `Owner` | Who to ask. |
+| `Protocol` | `OIDC`, `OAuth`, `SAML`, `WSFed`, `Password`, `Linked` or `None`. SAML, WS-Fed, password and linked apps don't use the JWKS and are rated Not applicable. Blank counts as in scope. |
+| `Verifier` | A verifier tested in the same run (e.g. `Microsoft.IdentityModel`). The app inherits that week's result, so your .NET apps are re-checked every run. |
+| `VerifierStatus` | `Compliant`, `Ossified`, `Partial` (survives post-quantum keys, fails other unknown types), `Unsafe` or `Unknown`: the vendor's answer or your own `Test-JwksOssification` verdict. |
+| `LastReviewed`, `Notes` | Assessments older than `-ReviewMaxAgeDays` (180) are flagged. |
+
+Run it weekly from Task Scheduler, cron, an Azure Automation runbook or a pipeline. Keep `-OutputPath` the same each week so the report can find last week's JSON. A source or verifier that fails is reported in the output; it doesn't stop the run. `-WhatIf` shows what would be written without writing it.
 
 ## Example: Microsoft.IdentityModel 8.25.0 (default settings)
 

@@ -282,3 +282,87 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
         & (Get-Module JwksProbe) { param($b) ConvertFrom-HttpBody -Bytes $b -ContentType 'application/octet-stream' } $bytes | Should -BeExactly '{"keys":[]}'
     }
 }
+
+Describe 'New-JwksPqcReport' {
+    BeforeAll {
+        $script:dir = Join-Path ([IO.Path]::GetTempPath()) "jwksprobe-report-$([guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path $dir
+        $rsa = (New-TestJwk -Kid 'rsa1').Jwk
+        $pub = [Convert]::ToBase64String([byte[]]::new(1312)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        $akp = [ordered]@{ kty = 'AKP'; kid = 'pq1'; alg = 'ML-DSA-44'; use = 'sig'; pub = $pub }
+        $script:classic = Join-Path $dir 'classic.jwks'
+        $script:withPq = Join-Path $dir 'pq.jwks'
+        @{ keys = @($rsa) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $classic
+        @{ keys = @($rsa, $akp) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $withPq
+
+        function New-CaseResult { param($Verifier, $Name, $Result) [pscustomobject]@{ PSTypeName = 'JwksProbe.OssificationResult'; Name = $Name; Result = $Result; Verifier = $Verifier } }
+        $script:ready = @('A01-x', 'A02-x', 'B01-x', 'C01-x') | ForEach-Object { New-CaseResult 'GoodLib 1.0' $_ 'Pass' }
+        $script:ossified = @((New-CaseResult 'BadLib 2.0' 'A01-x' 'Ossified'), (New-CaseResult 'BadLib 2.0' 'B01-x' 'Pass'), (New-CaseResult 'BadLib 2.0' 'H03-x' 'Unsafe'))
+        $script:apps = @(
+            [pscustomobject]@{ Name = 'Linked to GoodLib'; Protocol = 'OIDC'; Verifier = 'GoodLib' }
+            [pscustomobject]@{ Name = 'Linked to BadLib'; Protocol = 'OAuth'; Verifier = 'BadLib' }
+            @{ Name = 'Saml <b>app</b>'; Protocol = 'SAML' }
+            [pscustomobject]@{ Name = 'Unassessed'; Protocol = 'OIDC' }
+        )
+    }
+    AfterAll { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'rates PQC readiness of keys, verifiers and applications and writes HTML and JSON' {
+        $out = Join-Path $dir 'run1'
+        $r = New-JwksPqcReport -Path $classic -OssificationResult ($ready + $ossified) -ApplicationRegister $apps -OutputPath $out
+        $r.Status | Should -Be 'Red'
+        $r.Metrics.PostQuantumKeys | Should -Be 0
+        $r.Metrics.VerifiersPqcReady | Should -Be 1
+        $r.Metrics.VerifiersTested | Should -Be 2
+        ($r.Verifiers | Where-Object Name -eq 'BadLib 2.0').PqcReady | Should -BeFalse
+        ($r.Applications | Where-Object Name -eq 'Linked to GoodLib').Readiness | Should -Be 'Ready'
+        ($r.Applications | Where-Object Name -eq 'Linked to BadLib').Readiness | Should -Be 'AtRisk'
+        ($r.Applications | Where-Object Name -eq 'Unassessed').Readiness | Should -Be 'Unknown'
+        ($r.Applications | Where-Object Name -like 'Saml*').Readiness | Should -Be 'NotApplicable'
+        $r.HtmlPath | Should -Exist
+        $r.JsonPath | Should -Exist
+        $html = Get-Content -LiteralPath $r.HtmlPath -Raw
+        $html | Should -Not -Match '<b>app</b>'
+        $html | Should -Match 'Saml &lt;b&gt;app&lt;/b&gt;'
+        (Get-Content -LiteralPath $r.JsonPath -Raw | ConvertFrom-Json).SchemaVersion | Should -Be 1
+    }
+    It 'reports a newly published post-quantum key as a high-impact change against the previous run' {
+        $out = Join-Path $dir 'run2'
+        $live = Join-Path $dir 'live.jwks'   # same source both weeks; its content gains an ML-DSA key
+        Copy-Item -LiteralPath $classic -Destination $live
+        $null = New-JwksPqcReport -Path $live -OutputPath $out
+        Start-Sleep -Milliseconds 1100   # distinct timestamped file name
+        Copy-Item -LiteralPath $withPq -Destination $live -Force
+        $r = New-JwksPqcReport -Path $live -OutputPath $out
+        $r.PreviousReport | Should -Not -BeNullOrEmpty
+        $r.Metrics.PostQuantumKeys | Should -Be 1
+        @($r.Changes | Where-Object { $_.Impact -eq 'High' -and $_.Change -like '*post-quantum keys (AKP ML-DSA-44)*' }) | Should -HaveCount 1
+    }
+    It 'is Green when everything is PQC-ready' {
+        $r = New-JwksPqcReport -Path $withPq -OssificationResult $ready -OutputPath (Join-Path $dir 'run3') -NoCompare
+        $r.Status | Should -Be 'Green'
+    }
+    It 'records a source that fails instead of stopping the run' {
+        $r = New-JwksPqcReport -Path (Join-Path $dir 'missing.jwks') -OutputPath (Join-Path $dir 'run4') -NoCompare
+        $r.IdentityProviders[0].Status | Should -Be 'Failed'
+        $r.Status | Should -Be 'Amber'
+    }
+    It 'accepts Test-JwksOssification -Summary objects' {
+        $sum = [pscustomobject]@{ PSTypeName = 'JwksProbe.OssificationSummary'; Verifier = 'node jose'; Total = 60; Passed = 59; Ossified = 1; Unsafe = 0; Verdict = 'OSSIFIED'; Failures = @('Ossified: B04-x') }
+        $r = New-JwksPqcReport -OssificationResult $sum -OutputPath (Join-Path $dir 'run5') -NoCompare
+        $r.Verifiers[0].PqcReady | Should -BeTrue      # B04 is an unknown key type, not a post-quantum case
+        $r.Verifiers[0].UnknownKtyFailures | Should -Be 1
+        $r.Status | Should -Be 'Amber'
+    }
+    It 'writes nothing with -WhatIf' {
+        $out = Join-Path $dir 'run6'
+        $r = New-JwksPqcReport -Path $classic -OutputPath $out -WhatIf
+        $r.HtmlPath | Should -BeNullOrEmpty
+        Test-Path -LiteralPath $out | Should -BeFalse
+    }
+    It 'reads the sample application register' {
+        $r = New-JwksPqcReport -ApplicationRegister (Join-Path $PSScriptRoot '..' 'Examples' 'application-register.csv') -OutputPath (Join-Path $dir 'run7') -NoCompare
+        $r.Metrics.ApplicationsTotal | Should -Be 5
+        $r.Metrics.ApplicationsAtRisk | Should -Be 1
+    }
+}

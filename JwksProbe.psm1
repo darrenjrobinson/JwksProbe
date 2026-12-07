@@ -11,5 +11,6 @@ Export-ModuleMember -Function @(
     'Test-JwksPublisher',
     'Get-JwksTestCase',
     'Test-JwksOssification',
-    'Install-JwksProbeDependency'
+    'Install-JwksProbeDependency',
+    'New-JwksPqcReport'
 )
