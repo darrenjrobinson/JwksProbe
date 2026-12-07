@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- JWKS and OIDC discovery fetches now have a 30 s timeout (headers and body) and a 1 MB response limit, enforced while streaming: an oversized Content-Length is refused up front and chunked bodies are aborted as soon as they pass the limit.
+- Response bodies are always decoded to text before parsing, so discovery documents and JWKS served as `application/octet-stream` (or with a BOM) resolve correctly.
+- Discovery `jwks_uri` must be an absolute http(s) URI; a host differing from the issuer's warns.
+- `Install-JwksProbeDependency` picks the latest stable version by version order and validates `-Version`.
+- Documented that the nuget.org hash check does not defend against a compromised nuget.org.
+- Fetches send a `JwksProbe/<version>` User-Agent (HttpClient sends none by default, which some WAF-fronted IdPs refuse).
+- A `jwks_uri` on a different host from the issuer is reported as a JWKS016 Info finding instead of a warning on every run (Google's issuer always triggered it).
+- Redirects are surfaced: `FinalUri` is recorded, JWKS015 checks the URI the keys were actually served from, and a redirect is a JWKS016 Info finding.
+- nuget.org calls in `Install-JwksProbeDependency` have timeouts.
+
 ## 0.1.0 - 2026-12-07
 
 - `Get-JwksKey`, `Test-JwksPublisher` (16 rules), `Get-JwksTestCase`, `Test-JwksOssification`, `Install-JwksProbeDependency`.

@@ -26,7 +26,7 @@ Test-JwksOssification -Verifier MicrosoftIdentityModel -Summary
 | `Test-JwksPublisher` | Runs 16 rules over a published JWKS. Findings include leaked private key material, symmetric keys, weak RSA, alg/kty mismatches, duplicate `kid`, x5c/x5t not matching the key, expired certificates, wrong-case `kty`, plain HTTP, and the info-level ossification risks (post-quantum or unknown key types, extension members). |
 | `Get-JwksTestCase` | Loads the [jwt-ossification-tests](https://github.com/cjpatton/jwt-ossification-tests) suite: 60 cases, each a JWKS, a JWT, and the expected `verify`/`reject`. |
 | `Test-JwksOssification` | Runs the suite against a verifier and classifies each deviation. |
-| `Install-JwksProbeDependency` | Downloads Microsoft.IdentityModel.* from nuget.org, checks each package against nuget.org's published SHA-512, and caches it. |
+| `Install-JwksProbeDependency` | Downloads Microsoft.IdentityModel.* from nuget.org, checks each package against nuget.org's published SHA-512, and caches it. The hash comes from the same host as the package, so it detects corruption, not a compromised nuget.org. |
 
 ### Verifiers
 
@@ -89,7 +89,7 @@ Entra already publishes two non-registered members (`issuer`, `cloud_instance_na
 | JWKS013 | Info | Post-quantum (AKP), OKP, uncommon curve, or unknown key types: ossification risk |
 | JWKS014 | Warning | `kty` with the wrong case (case-sensitive, so it's an unknown type) |
 | JWKS015 | Error | JWKS fetched over plain HTTP |
-| JWKS016 | Info | Unexpected Content-Type, or no Cache-Control |
+| JWKS016 | Info | Unexpected Content-Type, no Cache-Control, a redirected `jwks_uri`, or a `jwks_uri` on a different host from the issuer |
 
 ## About the test suite
 

@@ -1,4 +1,7 @@
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
+# The test HTTP server receives $base through -ArgumentList/param(); $using: is not needed.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseUsingScopeModifierInNewRunspaces', '')]
+param()
 
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '..' 'JwksProbe.psd1') -Force
@@ -139,5 +142,143 @@ Describe 'Test-JwksOssification' -Tag 'Network' {
         ($r | Where-Object Name -like 'M01*').Result | Should -Be 'Unsafe'
         $r2 = Get-JwksTestCase -Name '00-baseline' | Test-JwksOssification -ScriptBlock { $false }
         $r2.Result | Should -Be 'Ossified'
+    }
+}
+
+Describe 'Fetch hardening' {
+    It 'rejects a non-http(s) jwks_uri from discovery' {
+        { & (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'file:///etc/passwd' -Issuer 'https://idp.example' } } | Should -Throw '*not an absolute http(s) URI*'
+    }
+    It 'reports, without warning, when jwks_uri host differs from the issuer' {
+        $out = @(& (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'https://other.example/keys' -Issuer 'https://idp.example' } 3>&1)
+        $out | Should -HaveCount 1
+        $out[0] | Should -BeTrue
+        & (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'https://idp.example/keys' -Issuer 'https://idp.example' } | Should -BeFalse
+    }
+    It 'picks the latest stable version by version order' {
+        & (Get-Module JwksProbe) { Get-LatestStableVersion -Versions '8.9.0', '8.10.0', '8.25.0', '9.0.0-preview.1', '8.3.1' } | Should -Be '8.25.0'
+    }
+    It 'rejects a malformed -Version' {
+        { Install-JwksProbeDependency -Version '../x' -WhatIf } | Should -Throw
+    }
+}
+
+Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
+    BeforeAll {
+        function Get-FreePort { $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $l.Start(); $p = $l.LocalEndpoint.Port; $l.Stop(); $p }
+        $script:port = Get-FreePort
+        $script:base = "http://127.0.0.1:$port"
+        # The listener is single-threaded, so the slow routes each get their own instance
+        # (slowBase, stallBase); a sleeping request must not queue the others.
+        $script:slowBase = "http://127.0.0.1:$(Get-FreePort)"
+        $script:stallBase = "http://127.0.0.1:$(Get-FreePort)"
+        $serverScript = {
+            param($base)
+            $jwks = '{"keys":[{"kty":"RSA","kid":"k","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}'
+            $h = [System.Net.HttpListener]::new(); $h.Prefixes.Add("$base/"); $h.Prefixes.Add("$($base.Replace('127.0.0.1', 'localhost'))/"); $h.Start()
+            while ($h.IsListening) {
+                $ctx = $h.GetContext(); $res = $ctx.Response
+                try {
+                    switch ($ctx.Request.Url.AbsolutePath) {
+                        '/stop' { $res.Close(); $h.Stop(); return }
+                        '/idp/.well-known/openid-configuration' {
+                            $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/idp`",`"jwks_uri`":`"$base/keys`"}")
+                            $res.ContentType = 'application/octet-stream'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/redirect-keys' { $res.Redirect("$base/keys") }
+                        '/ua' {
+                            $b = [Text.Encoding]::UTF8.GetBytes([string]$ctx.Request.UserAgent)
+                            $res.ContentType = 'text/plain'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/other/.well-known/openid-configuration' {
+                            $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/other`",`"jwks_uri`":`"$($base.Replace('127.0.0.1','localhost'))/keys`"}")
+                            $res.ContentType = 'application/json'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/keys' {
+                            $b = [Text.Encoding]::UTF8.GetBytes($jwks)
+                            $res.ContentType = 'application/octet-stream'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/chunked-huge' {
+                            # No Content-Length; would be 256 MB if the client kept reading.
+                            $res.SendChunked = $true; $res.ContentType = 'application/json'
+                            $chunk = [byte[]]::new(64KB); [Array]::Fill($chunk, [byte]0x20)
+                            for ($i = 0; $i -lt 4096; $i++) { $res.OutputStream.Write($chunk, 0, $chunk.Length) }
+                        }
+                        '/declared-huge' {
+                            $res.ContentLength64 = 5MB; $res.ContentType = 'application/json'
+                            $chunk = [byte[]]::new(64KB); for ($i = 0; $i -lt 80; $i++) { $res.OutputStream.Write($chunk, 0, $chunk.Length) }
+                        }
+                        '/slow-headers' {
+                            # Nothing is sent until well after the client's timeout.
+                            Start-Sleep -Seconds 6
+                            $b = [Text.Encoding]::UTF8.GetBytes('{"keys":[]}'); $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/stall-body' {
+                            # Headers and the first bytes arrive at once, then the body stalls.
+                            $res.ContentLength64 = 1000; $res.ContentType = 'application/json'
+                            $b = [Text.Encoding]::UTF8.GetBytes('{"keys":['); $res.OutputStream.Write($b, 0, $b.Length); $res.OutputStream.Flush()
+                            Start-Sleep -Seconds 6
+                        }
+                        default { $res.StatusCode = 404 }
+                    }
+                }
+                catch { Write-Verbose "client aborted mid-body (expected for oversized routes): $_" }
+                finally { try { $res.Close() } catch { Write-Verbose $_ } }
+            }
+        }
+        $script:servers = foreach ($b in $base, $slowBase, $stallBase) { Start-ThreadJob -ArgumentList $b -ScriptBlock $serverScript }
+        # wait for the listener
+        foreach ($b in $base, $slowBase, $stallBase) {
+            $p = ([uri]$b).Port; $deadline = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $deadline) { try { $null = [System.Net.Sockets.TcpClient]::new('127.0.0.1', $p); break } catch { Start-Sleep -Milliseconds 100 } }
+        }
+    }
+    AfterAll {
+        foreach ($b in $base, $slowBase, $stallBase) { try { $null = Invoke-WebRequest "$b/stop" -TimeoutSec 8 } catch { Write-Verbose $_ } }
+        $servers | Stop-Job -PassThru | Remove-Job -Force
+    }
+
+    It 'resolves an issuer whose discovery document and JWKS are served as application/octet-stream' {
+        $k = @(Get-JwksKey -Issuer "$base/idp")
+        $k | Should -HaveCount 1
+        $k[0].Kid | Should -Be 'k'
+    }
+    It 'aborts a chunked response without Content-Length once the limit is passed' {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -MaxBytes 1MB } "$base/chunked-huge" } | Should -Throw '*exceeded the 1048576 byte limit*'
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 20
+    }
+    It 'rejects an oversized declared Content-Length before reading the body' {
+        { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -MaxBytes 1MB } "$base/declared-huge" } | Should -Throw '*declares 5242880 bytes*'
+    }
+    It 'times out when the server delays the response headers' {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -TimeoutSec 1 } "$slowBase/slow-headers" } | Should -Throw '*timed out after 1 s*'
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
+    }
+    It 'times out when the response body stalls after the headers' {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -TimeoutSec 1 } "$stallBase/stall-body" } | Should -Throw '*Reading the response*timed out after 1 s*'
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
+    }
+    It 'sends a JwksProbe User-Agent' {
+        $r = & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u } "$base/ua"
+        $r.Content | Should -Match '^JwksProbe/\d'
+    }
+    It 'records the final URI after a redirect and reports it as JWKS016' {
+        $r = & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u } "$base/redirect-keys"
+        $r.FinalUri | Should -Be "$base/keys"
+        $f = @(Test-JwksPublisher -Uri "$base/redirect-keys")
+        @($f | Where-Object { $_.RuleId -eq 'JWKS016' -and $_.Message -like '*redirects to*' }) | Should -HaveCount 1
+        @($f | Where-Object { $_.RuleId -eq 'JWKS015' -and $_.Message -like "*$base/keys*" }) | Should -HaveCount 1
+    }
+    It 'reports a jwks_uri on another host as JWKS016 without a warning' {
+        $f = @(Test-JwksPublisher -Issuer "$base/other" -WarningVariable w)
+        $w | Should -BeNullOrEmpty
+        @($f | Where-Object { $_.RuleId -eq 'JWKS016' -and $_.Message -like '*differs from the issuer host*' }) | Should -HaveCount 1
+    }
+    It 'decodes binary content and drops a UTF-8 BOM' {
+        $bytes = [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes('{"keys":[]}')
+        & (Get-Module JwksProbe) { param($b) ConvertFrom-HttpBody -Bytes $b -ContentType 'application/octet-stream' } $bytes | Should -BeExactly '{"keys":[]}'
     }
 }
