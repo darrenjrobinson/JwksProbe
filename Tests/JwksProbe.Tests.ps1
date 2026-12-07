@@ -162,9 +162,14 @@ Describe 'Fetch hardening' {
 
 Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
     BeforeAll {
-        $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $l.Start(); $script:port = $l.LocalEndpoint.Port; $l.Stop()
+        function Get-FreePort { $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $l.Start(); $p = $l.LocalEndpoint.Port; $l.Stop(); $p }
+        $script:port = Get-FreePort
         $script:base = "http://127.0.0.1:$port"
-        $script:server = Start-ThreadJob -ArgumentList $base -ScriptBlock {
+        # The listener is single-threaded, so the slow routes each get their own instance
+        # (slowBase, stallBase); a sleeping request must not queue the others.
+        $script:slowBase = "http://127.0.0.1:$(Get-FreePort)"
+        $script:stallBase = "http://127.0.0.1:$(Get-FreePort)"
+        $serverScript = {
             param($base)
             $jwks = '{"keys":[{"kty":"RSA","kid":"k","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}'
             $h = [System.Net.HttpListener]::new(); $h.Prefixes.Add("$base/"); $h.Start()
@@ -191,6 +196,17 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                             $res.ContentLength64 = 5MB; $res.ContentType = 'application/json'
                             $chunk = [byte[]]::new(64KB); for ($i = 0; $i -lt 80; $i++) { $res.OutputStream.Write($chunk, 0, $chunk.Length) }
                         }
+                        '/slow-headers' {
+                            # Nothing is sent until well after the client's timeout.
+                            Start-Sleep -Seconds 6
+                            $b = [Text.Encoding]::UTF8.GetBytes('{"keys":[]}'); $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/stall-body' {
+                            # Headers and the first bytes arrive at once, then the body stalls.
+                            $res.ContentLength64 = 1000; $res.ContentType = 'application/json'
+                            $b = [Text.Encoding]::UTF8.GetBytes('{"keys":['); $res.OutputStream.Write($b, 0, $b.Length); $res.OutputStream.Flush()
+                            Start-Sleep -Seconds 6
+                        }
                         default { $res.StatusCode = 404 }
                     }
                 }
@@ -198,13 +214,16 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                 finally { try { $res.Close() } catch { Write-Verbose $_ } }
             }
         }
+        $script:servers = foreach ($b in $base, $slowBase, $stallBase) { Start-ThreadJob -ArgumentList $b -ScriptBlock $serverScript }
         # wait for the listener
-        $deadline = (Get-Date).AddSeconds(10)
-        while ((Get-Date) -lt $deadline) { try { $null = [System.Net.Sockets.TcpClient]::new('127.0.0.1', $port); break } catch { Start-Sleep -Milliseconds 100 } }
+        foreach ($b in $base, $slowBase, $stallBase) {
+            $p = ([uri]$b).Port; $deadline = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $deadline) { try { $null = [System.Net.Sockets.TcpClient]::new('127.0.0.1', $p); break } catch { Start-Sleep -Milliseconds 100 } }
+        }
     }
     AfterAll {
-        try { $null = Invoke-WebRequest "$base/stop" -TimeoutSec 5 } catch { Write-Verbose $_ }
-        $server | Stop-Job -PassThru | Remove-Job -Force
+        foreach ($b in $base, $slowBase, $stallBase) { try { $null = Invoke-WebRequest "$b/stop" -TimeoutSec 8 } catch { Write-Verbose $_ } }
+        $servers | Stop-Job -PassThru | Remove-Job -Force
     }
 
     It 'resolves an issuer whose discovery document and JWKS are served as application/octet-stream' {
@@ -219,6 +238,16 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
     }
     It 'rejects an oversized declared Content-Length before reading the body' {
         { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -MaxBytes 1MB } "$base/declared-huge" } | Should -Throw '*declares 5242880 bytes*'
+    }
+    It 'times out when the server delays the response headers' {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -TimeoutSec 1 } "$slowBase/slow-headers" } | Should -Throw '*timed out after 1 s*'
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
+    }
+    It 'times out when the response body stalls after the headers' {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -TimeoutSec 1 } "$stallBase/stall-body" } | Should -Throw '*Reading the response*timed out after 1 s*'
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
     }
     It 'decodes binary content and drops a UTF-8 BOM' {
         $bytes = [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes('{"keys":[]}')
