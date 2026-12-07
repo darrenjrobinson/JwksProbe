@@ -501,12 +501,12 @@ h1 { font-size:24px; margin:0 0 4px; } h2 { font-size:18px; margin:32px 0 12px; 
 table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
 th { background:#f2f4f7; font-weight:600; font-size:13px; } tr:last-child td { border-bottom:none; }
-.pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:600; border:1px solid currentColor; white-space:nowrap; }
+.pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:600; border:1px solid currentColor; white-space:nowrap; flex-shrink:0; }
 .pill.Red { background:var(--red-bg); } .pill.Amber { background:var(--amber-bg); } .pill.Green { background:var(--green-bg); } .pill.Grey { color:var(--muted); background:#f2f4f7; }
-ul.reasons { margin:0; padding:0; list-style:none; } ul.reasons li { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px; display:flex; gap:10px; }
+ul.reasons { margin:0; padding:0; list-style:none; } ul.reasons li { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px; display:flex; gap:10px; align-items:flex-start; }
 details { margin:8px 0; } summary { cursor:pointer; color:var(--muted); }
 code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-break:break-all; }
-.muted { color:var(--muted); } footer { margin-top:40px; color:var(--muted); font-size:12px; border-top:1px solid var(--line); padding-top:16px; }
+.muted { color:var(--muted); } .nowrap { white-space:nowrap; } footer { margin-top:40px; color:var(--muted); font-size:12px; border-top:1px solid var(--line); padding-top:16px; }
 @media print { body { background:#fff; } main { padding:0; } details { display:block; } }
 </style></head><body><main>
 "@
@@ -559,7 +559,7 @@ code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-b
             $fc = $i.FindingCounts
             $fText = @(foreach ($sev in 'Critical', 'Error', 'Warning', 'Info') { if ($fc[$sev]) { "$($fc[$sev]) $sev" } }) -join ', '
             $err = if ($i.Error) { '<br>' + (& $pill $i.Error 'Amber') }
-            & $w "<tr><td><strong>$(& $e $i.Name)</strong><br><code>$(& $e $i.JwksUri)</code>$err</td><td>$st</td><td>$($i.KeyCount)</td><td>$types</td><td>$pq</td><td>$(& $e $fText)</td><td>$(& $e (& $date $i.EarliestCertExpiry))</td></tr>"
+            & $w "<tr><td><strong>$(& $e $i.Name)</strong><br><code>$(& $e $i.JwksUri)</code>$err</td><td>$st</td><td>$($i.KeyCount)</td><td>$types</td><td>$pq</td><td>$(& $e $fText)</td><td class=`"nowrap`">$(& $e (& $date $i.EarliestCertExpiry))</td></tr>"
         }
         & $w '</table>'
         foreach ($i in $Report.IdentityProviders | Where-Object { $_.Findings.Count }) {
@@ -601,7 +601,7 @@ code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-b
             $vs = & $e $a.VerifierStatus
             if ($a.StatusSource -ne 'Register') { $vs += '<br><span class="muted">' + (& $e $a.StatusSource) + '</span>' }
             $lr = "$(& $e $a.LastReviewed)$(if ($a.ReviewOverdue) { ' ' + (& $pill 'Overdue' 'Amber') })"
-            & $w "<tr><td><strong>$(& $e $a.Name)</strong></td><td>$(& $pill $label $cls)</td><td>$(& $e $a.Vendor)</td><td>$(& $e $a.Owner)</td><td>$(& $e $a.Protocol)</td><td>$vs</td><td>$lr</td><td>$(& $e $a.Notes)</td></tr>"
+            & $w "<tr><td><strong>$(& $e $a.Name)</strong></td><td>$(& $pill $label $cls)</td><td>$(& $e $a.Vendor)</td><td>$(& $e $a.Owner)</td><td>$(& $e $a.Protocol)</td><td>$vs</td><td class=`"nowrap`">$lr</td><td>$(& $e $a.Notes)</td></tr>"
         }
         & $w '</table>'
     }
