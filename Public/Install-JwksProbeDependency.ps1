@@ -21,7 +21,7 @@ function Install-JwksProbeDependency {
 
     $idLower = 'microsoft.identitymodel.jsonwebtokens'
     if (-not $Version) {
-        $all = (Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/$idLower/index.json").versions
+        $all = (Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/$idLower/index.json" -TimeoutSec 30).versions
         $Version = Get-LatestStableVersion -Versions $all
     }
     $dest = Join-Path (Get-JwksProbeDataPath) "lib/$Version"
@@ -38,10 +38,10 @@ function Install-JwksProbeDependency {
         foreach ($pkg in $script:IdentityModelPackages) {
             $id = $pkg.ToLowerInvariant()
             $nupkg = Join-Path $tmp "$id.nupkg"
-            Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$id/$Version/$id.$Version.nupkg" -OutFile $nupkg -ErrorAction Stop
+            Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$id/$Version/$id.$Version.nupkg" -OutFile $nupkg -TimeoutSec 120 -ErrorAction Stop
 
-            $leaf = Invoke-RestMethod "https://api.nuget.org/v3/registration5-semver1/$id/$Version.json" -ErrorAction Stop
-            $entry = Invoke-RestMethod $leaf.catalogEntry -ErrorAction Stop
+            $leaf = Invoke-RestMethod "https://api.nuget.org/v3/registration5-semver1/$id/$Version.json" -TimeoutSec 30 -ErrorAction Stop
+            $entry = Invoke-RestMethod $leaf.catalogEntry -TimeoutSec 30 -ErrorAction Stop
             if ($entry.packageHashAlgorithm -ne 'SHA512') { throw "Unexpected hash algorithm '$($entry.packageHashAlgorithm)' for $pkg" }
             $actual = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes($nupkg)))
             if ($actual -ne $entry.packageHash) { throw "SHA-512 mismatch for $pkg $Version; refusing to load it." }

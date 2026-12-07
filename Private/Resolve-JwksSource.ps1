@@ -20,6 +20,9 @@ function Invoke-JwksWebRequest {
     try {
         $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Uri)
         $req.Headers.Accept.ParseAdd('application/json, application/jwk-set+json;q=0.9, */*;q=0.1')
+        # HttpClient sends no User-Agent by default; some WAF/CDN-fronted IdPs refuse such requests.
+        $ver = if ($MyInvocation.MyCommand.Module) { $MyInvocation.MyCommand.Module.Version } else { '0.0' }
+        $req.Headers.UserAgent.ParseAdd("JwksProbe/$ver")
         try {
             $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cts.Token).GetAwaiter().GetResult()
         }
@@ -45,6 +48,7 @@ function Invoke-JwksWebRequest {
         $contentType = if ($resp.Content.Headers.ContentType) { $resp.Content.Headers.ContentType.ToString() }
         [pscustomobject]@{
             StatusCode   = [int]$resp.StatusCode
+            FinalUri     = $resp.RequestMessage.RequestUri.AbsoluteUri
             Content      = ConvertFrom-HttpBody -Bytes $body.ToArray() -ContentType $contentType
             ContentType  = $contentType
             CacheControl = if ($resp.Headers.CacheControl) { $resp.Headers.CacheControl.ToString() }
@@ -78,6 +82,8 @@ function ConvertFrom-HttpBody {
 
 function Assert-JwksUri {
     # Discovery documents are untrusted input: only follow absolute http(s) URIs.
+    # Returns $true when the jwks_uri host differs from the issuer's (common and legitimate,
+    # e.g. Google: accounts.google.com -> www.googleapis.com), so callers can report it.
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$JwksUri, [Parameter(Mandatory)][string]$Issuer)
 
@@ -87,8 +93,10 @@ function Assert-JwksUri {
     }
     $i = $null
     if ([Uri]::TryCreate($Issuer, [UriKind]::Absolute, [ref]$i) -and $i.Host -ne $u.Host) {
-        Write-Warning "jwks_uri host '$($u.Host)' differs from issuer host '$($i.Host)'."
+        Write-Verbose "jwks_uri host '$($u.Host)' differs from issuer host '$($i.Host)'."
+        return $true
     }
+    $false
 }
 
 function Resolve-JwksSource {
@@ -109,6 +117,8 @@ function Resolve-JwksSource {
     $result = [ordered]@{
         Source      = $null
         JwksUri     = $null
+        FinalUri    = $null
+        JwksUriHostDiffers = $false
         Json        = $null
         ContentType = $null
         CacheControl = $null
@@ -139,7 +149,7 @@ function Resolve-JwksSource {
         # Content is always a decoded string (see ConvertFrom-HttpBody), even when served as application/octet-stream.
         $doc = (Invoke-JwksWebRequest -Uri $discoveryUri).Content | ConvertFrom-Json -ErrorAction Stop
         if (-not $doc.jwks_uri) { throw "OpenID configuration at '$discoveryUri' has no jwks_uri." }
-        Assert-JwksUri -JwksUri $doc.jwks_uri -Issuer $Issuer
+        $result.JwksUriHostDiffers = Assert-JwksUri -JwksUri $doc.jwks_uri -Issuer $Issuer
         $result.Discovery = $doc
         $Uri = $doc.jwks_uri
     }
@@ -149,6 +159,7 @@ function Resolve-JwksSource {
         $resp = Invoke-JwksWebRequest -Uri $Uri
         $result.Source = $Uri
         $result.JwksUri = $Uri
+        $result.FinalUri = $resp.FinalUri
         $result.StatusCode = $resp.StatusCode
         $result.ContentType = $resp.ContentType
         $result.CacheControl = $resp.CacheControl

@@ -89,7 +89,7 @@ Entra already publishes two non-registered members (`issuer`, `cloud_instance_na
 | JWKS013 | Info | Post-quantum (AKP), OKP, uncommon curve, or unknown key types: ossification risk |
 | JWKS014 | Warning | `kty` with the wrong case (case-sensitive, so it's an unknown type) |
 | JWKS015 | Error | JWKS fetched over plain HTTP |
-| JWKS016 | Info | Unexpected Content-Type, or no Cache-Control |
+| JWKS016 | Info | Unexpected Content-Type, no Cache-Control, a redirected `jwks_uri`, or a `jwks_uri` on a different host from the issuer |
 
 ## About the test suite
 

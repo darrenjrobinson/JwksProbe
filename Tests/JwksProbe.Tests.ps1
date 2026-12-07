@@ -149,8 +149,11 @@ Describe 'Fetch hardening' {
     It 'rejects a non-http(s) jwks_uri from discovery' {
         { & (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'file:///etc/passwd' -Issuer 'https://idp.example' } } | Should -Throw '*not an absolute http(s) URI*'
     }
-    It 'warns when jwks_uri host differs from the issuer' {
-        & (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'https://other.example/keys' -Issuer 'https://idp.example' } 3>&1 | Should -Match 'differs from issuer'
+    It 'reports, without warning, when jwks_uri host differs from the issuer' {
+        $out = @(& (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'https://other.example/keys' -Issuer 'https://idp.example' } 3>&1)
+        $out | Should -HaveCount 1
+        $out[0] | Should -BeTrue
+        & (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'https://idp.example/keys' -Issuer 'https://idp.example' } | Should -BeFalse
     }
     It 'picks the latest stable version by version order' {
         & (Get-Module JwksProbe) { Get-LatestStableVersion -Versions '8.9.0', '8.10.0', '8.25.0', '9.0.0-preview.1', '8.3.1' } | Should -Be '8.25.0'
@@ -172,7 +175,7 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
         $serverScript = {
             param($base)
             $jwks = '{"keys":[{"kty":"RSA","kid":"k","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}'
-            $h = [System.Net.HttpListener]::new(); $h.Prefixes.Add("$base/"); $h.Start()
+            $h = [System.Net.HttpListener]::new(); $h.Prefixes.Add("$base/"); $h.Prefixes.Add("$($base.Replace('127.0.0.1', 'localhost'))/"); $h.Start()
             while ($h.IsListening) {
                 $ctx = $h.GetContext(); $res = $ctx.Response
                 try {
@@ -181,6 +184,15 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                         '/idp/.well-known/openid-configuration' {
                             $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/idp`",`"jwks_uri`":`"$base/keys`"}")
                             $res.ContentType = 'application/octet-stream'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/redirect-keys' { $res.Redirect("$base/keys") }
+                        '/ua' {
+                            $b = [Text.Encoding]::UTF8.GetBytes([string]$ctx.Request.UserAgent)
+                            $res.ContentType = 'text/plain'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/other/.well-known/openid-configuration' {
+                            $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/other`",`"jwks_uri`":`"$($base.Replace('127.0.0.1','localhost'))/keys`"}")
+                            $res.ContentType = 'application/json'; $res.OutputStream.Write($b, 0, $b.Length)
                         }
                         '/keys' {
                             $b = [Text.Encoding]::UTF8.GetBytes($jwks)
@@ -248,6 +260,22 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -TimeoutSec 1 } "$stallBase/stall-body" } | Should -Throw '*Reading the response*timed out after 1 s*'
         $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
+    }
+    It 'sends a JwksProbe User-Agent' {
+        $r = & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u } "$base/ua"
+        $r.Content | Should -Match '^JwksProbe/\d'
+    }
+    It 'records the final URI after a redirect and reports it as JWKS016' {
+        $r = & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u } "$base/redirect-keys"
+        $r.FinalUri | Should -Be "$base/keys"
+        $f = @(Test-JwksPublisher -Uri "$base/redirect-keys")
+        @($f | Where-Object { $_.RuleId -eq 'JWKS016' -and $_.Message -like '*redirects to*' }) | Should -HaveCount 1
+        @($f | Where-Object { $_.RuleId -eq 'JWKS015' -and $_.Message -like "*$base/keys*" }) | Should -HaveCount 1
+    }
+    It 'reports a jwks_uri on another host as JWKS016 without a warning' {
+        $f = @(Test-JwksPublisher -Issuer "$base/other" -WarningVariable w)
+        $w | Should -BeNullOrEmpty
+        @($f | Where-Object { $_.RuleId -eq 'JWKS016' -and $_.Message -like '*differs from the issuer host*' }) | Should -HaveCount 1
     }
     It 'decodes binary content and drops a UTF-8 BOM' {
         $bytes = [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes('{"keys":[]}')

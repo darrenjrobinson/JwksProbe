@@ -21,7 +21,7 @@ function Test-JwksPublisher {
           JWKS013 Info      Key types relying parties may not understand (AKP, OKP, unknown)
           JWKS014 Warning   kty uses wrong case
           JWKS015 Error     JWKS fetched over plain HTTP
-          JWKS016 Info      Unexpected Content-Type or no Cache-Control
+          JWKS016 Info      Unexpected Content-Type, no Cache-Control, redirect, or jwks_uri on another host
 
         Info findings JWKS012/013 are not errors: RFC 7517 says relying parties must ignore them.
         They mark exactly where a non-compliant relying party would break; pair them with
@@ -61,7 +61,10 @@ function Test-JwksPublisher {
         }
 
         if ($src.JwksUri) {
-            if (([uri]$src.JwksUri).Scheme -ne 'https') { & $add 'JWKS015' 'Error' $null 'JWKS is served over plain HTTP; keys can be substituted in transit.' 'RFC 7517 section 9.3' }
+            $served = if ($src.FinalUri) { $src.FinalUri } else { $src.JwksUri }
+            if (([uri]$served).Scheme -ne 'https') { & $add 'JWKS015' 'Error' $null "JWKS is served over plain HTTP ($served); keys can be substituted in transit." 'RFC 7517 section 9.3' }
+            if ($src.FinalUri -and $src.FinalUri -ne ([uri]$src.JwksUri).AbsoluteUri) { & $add 'JWKS016' 'Info' $null "jwks_uri redirects to '$($src.FinalUri)'; relying parties that do not follow redirects will fail to fetch keys." 'RFC 7517 section 8.5' }
+            if ($src.JwksUriHostDiffers) { & $add 'JWKS016' 'Info' $null "jwks_uri host '$(([uri]$src.JwksUri).Host)' differs from the issuer host. Common and legitimate, but confirm the host is controlled by the issuer." 'OpenID Connect Discovery section 3' }
             $ct = ($src.ContentType -split ';')[0].Trim()
             if ($ct -notin 'application/json', 'application/jwk-set+json') { & $add 'JWKS016' 'Info' $null "Content-Type is '$($src.ContentType)'; expected application/json or application/jwk-set+json." 'RFC 7517 section 8.5.1' }
             if (-not $src.CacheControl) { & $add 'JWKS016' 'Info' $null 'No Cache-Control header; relying parties cannot tell how long to cache keys, which affects rotation.' 'OpenID Connect Core section 10.1.1' }
