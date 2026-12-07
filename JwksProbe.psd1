@@ -5,7 +5,7 @@
     Author            = 'Darren Robinson'
     CompanyName       = 'Community'
     Copyright         = '(c) Darren Robinson. All rights reserved.'
-    Description       = 'Probe JSON Web Key Sets from both sides: lint what an identity provider publishes (RFC 7517/7518), and test whether a JWT verifier ignores keys it does not understand instead of rejecting the whole set, using the jwt-ossification-tests suite. Built-in verifiers for a strict reference implementation and Microsoft.IdentityModel.'
+    Description       = 'Find which OIDC apps and Entra ID Enterprise Application integrations will break when an identity provider adds post-quantum (ML-DSA) keys to its JWKS. Lints published JWK Sets (RFC 7517/7518) and tests JWT verifiers for ossification (rejecting the whole key set over one key they do not understand) using the jwt-ossification-tests suite. Built-in verifiers for a strict reference implementation and Microsoft.IdentityModel.'
     PowerShellVersion = '7.2'
     CompatiblePSEditions = @('Core')
     FunctionsToExport = @('Get-JwksKey', 'Test-JwksPublisher', 'Get-JwksTestCase', 'Test-JwksOssification', 'Install-JwksProbeDependency')
@@ -15,7 +15,7 @@
     FormatsToProcess  = @('JwksProbe.Format.ps1xml')
     PrivateData       = @{
         PSData = @{
-            Tags         = @('JWT', 'JWKS', 'JWK', 'JOSE', 'OIDC', 'OAuth', 'EntraID', 'Identity', 'PostQuantum', 'MLDSA', 'Security', 'RFC7517')
+            Tags         = @('JWT', 'JWKS', 'JWK', 'JOSE', 'OIDC', 'OAuth', 'EntraID', 'Identity', 'PostQuantum', 'PQC', 'MLDSA', 'EnterpriseApplications', 'AzureAD', 'Security', 'RFC7517')
             LicenseUri   = 'https://github.com/darrenjrobinson/JwksProbe/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/darrenjrobinson/JwksProbe'
             ReleaseNotes = 'Initial release.'
