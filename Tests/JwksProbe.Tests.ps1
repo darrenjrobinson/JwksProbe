@@ -141,3 +141,18 @@ Describe 'Test-JwksOssification' -Tag 'Network' {
         $r2.Result | Should -Be 'Ossified'
     }
 }
+
+Describe 'Fetch hardening' {
+    It 'rejects a non-http(s) jwks_uri from discovery' {
+        { & (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'file:///etc/passwd' -Issuer 'https://idp.example' } } | Should -Throw '*not an absolute http(s) URI*'
+    }
+    It 'warns when jwks_uri host differs from the issuer' {
+        & (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'https://other.example/keys' -Issuer 'https://idp.example' } 3>&1 | Should -Match 'differs from issuer'
+    }
+    It 'picks the latest stable version by version order' {
+        & (Get-Module JwksProbe) { Get-LatestStableVersion -Versions '8.9.0', '8.10.0', '8.25.0', '9.0.0-preview.1', '8.3.1' } | Should -Be '8.25.0'
+    }
+    It 'rejects a malformed -Version' {
+        { Install-JwksProbeDependency -Version '../x' -WhatIf } | Should -Throw
+    }
+}

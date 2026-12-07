@@ -7,6 +7,8 @@ function Install-JwksProbeDependency {
         requested version, checks each package against the SHA-512 hash nuget.org publishes in its
         catalog, and extracts the best-matching target framework DLL into the JwksProbe cache
         (JWKSPROBE_HOME, or ~/.cache/JwksProbe, or %LOCALAPPDATA%\JwksProbe).
+        The hash and the package both come from nuget.org, so the check detects corruption or
+        a mismatched download, not a compromised nuget.org.
     .PARAMETER Version
         Package version. Defaults to the latest stable release on nuget.org.
     .EXAMPLE
@@ -15,12 +17,12 @@ function Install-JwksProbeDependency {
         Install-JwksProbeDependency -Version 7.7.1
     #>
     [CmdletBinding(SupportsShouldProcess)]
-    param([string]$Version, [switch]$Force)
+    param([ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z.-]+)?$')][string]$Version, [switch]$Force)
 
     $idLower = 'microsoft.identitymodel.jsonwebtokens'
     if (-not $Version) {
         $all = (Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/$idLower/index.json").versions
-        $Version = @($all | Where-Object { $_ -notmatch '-' })[-1]
+        $Version = Get-LatestStableVersion -Versions $all
     }
     $dest = Join-Path (Get-JwksProbeDataPath) "lib/$Version"
     if ((Test-Path $dest) -and -not $Force) {
