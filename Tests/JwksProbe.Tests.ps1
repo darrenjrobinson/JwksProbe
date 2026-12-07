@@ -1,4 +1,7 @@
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
+# The test HTTP server receives $base through -ArgumentList/param(); $using: is not needed.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseUsingScopeModifierInNewRunspaces', '')]
+param()
 
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '..' 'JwksProbe.psd1') -Force
@@ -154,5 +157,71 @@ Describe 'Fetch hardening' {
     }
     It 'rejects a malformed -Version' {
         { Install-JwksProbeDependency -Version '../x' -WhatIf } | Should -Throw
+    }
+}
+
+Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
+    BeforeAll {
+        $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $l.Start(); $script:port = $l.LocalEndpoint.Port; $l.Stop()
+        $script:base = "http://127.0.0.1:$port"
+        $script:server = Start-ThreadJob -ArgumentList $base -ScriptBlock {
+            param($base)
+            $jwks = '{"keys":[{"kty":"RSA","kid":"k","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}'
+            $h = [System.Net.HttpListener]::new(); $h.Prefixes.Add("$base/"); $h.Start()
+            while ($h.IsListening) {
+                $ctx = $h.GetContext(); $res = $ctx.Response
+                try {
+                    switch ($ctx.Request.Url.AbsolutePath) {
+                        '/stop' { $res.Close(); $h.Stop(); return }
+                        '/idp/.well-known/openid-configuration' {
+                            $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/idp`",`"jwks_uri`":`"$base/keys`"}")
+                            $res.ContentType = 'application/octet-stream'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/keys' {
+                            $b = [Text.Encoding]::UTF8.GetBytes($jwks)
+                            $res.ContentType = 'application/octet-stream'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/chunked-huge' {
+                            # No Content-Length; would be 256 MB if the client kept reading.
+                            $res.SendChunked = $true; $res.ContentType = 'application/json'
+                            $chunk = [byte[]]::new(64KB); [Array]::Fill($chunk, [byte]0x20)
+                            for ($i = 0; $i -lt 4096; $i++) { $res.OutputStream.Write($chunk, 0, $chunk.Length) }
+                        }
+                        '/declared-huge' {
+                            $res.ContentLength64 = 5MB; $res.ContentType = 'application/json'
+                            $chunk = [byte[]]::new(64KB); for ($i = 0; $i -lt 80; $i++) { $res.OutputStream.Write($chunk, 0, $chunk.Length) }
+                        }
+                        default { $res.StatusCode = 404 }
+                    }
+                }
+                catch { Write-Verbose "client aborted mid-body (expected for oversized routes): $_" }
+                finally { try { $res.Close() } catch { Write-Verbose $_ } }
+            }
+        }
+        # wait for the listener
+        $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline) { try { $null = [System.Net.Sockets.TcpClient]::new('127.0.0.1', $port); break } catch { Start-Sleep -Milliseconds 100 } }
+    }
+    AfterAll {
+        try { $null = Invoke-WebRequest "$base/stop" -TimeoutSec 5 } catch { Write-Verbose $_ }
+        $server | Stop-Job -PassThru | Remove-Job -Force
+    }
+
+    It 'resolves an issuer whose discovery document and JWKS are served as application/octet-stream' {
+        $k = @(Get-JwksKey -Issuer "$base/idp")
+        $k | Should -HaveCount 1
+        $k[0].Kid | Should -Be 'k'
+    }
+    It 'aborts a chunked response without Content-Length once the limit is passed' {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -MaxBytes 1MB } "$base/chunked-huge" } | Should -Throw '*exceeded the 1048576 byte limit*'
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 20
+    }
+    It 'rejects an oversized declared Content-Length before reading the body' {
+        { & (Get-Module JwksProbe) { param($u) Invoke-JwksWebRequest -Uri $u -MaxBytes 1MB } "$base/declared-huge" } | Should -Throw '*declares 5242880 bytes*'
+    }
+    It 'decodes binary content and drops a UTF-8 BOM' {
+        $bytes = [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes('{"keys":[]}')
+        & (Get-Module JwksProbe) { param($b) ConvertFrom-HttpBody -Bytes $b -ContentType 'application/octet-stream' } $bytes | Should -BeExactly '{"keys":[]}'
     }
 }

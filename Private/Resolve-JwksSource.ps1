@@ -1,12 +1,79 @@
 function Invoke-JwksWebRequest {
-    # Bounded GET: fixed timeout and a response size cap.
+    <#
+        Bounded GET for untrusted endpoints. Streams the body and stops reading as soon as
+        MaxBytes is exceeded, so a large or chunked (no Content-Length) response cannot
+        exhaust memory. The limit applies to decoded bytes, which also caps gzip/brotli
+        expansion. One timeout covers the whole exchange, headers and body.
+        Returns the body as a decoded string regardless of the response Content-Type.
+    #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Uri, [int]$TimeoutSec = 30, [int]$MaxBytes = 1MB)
+    param([Parameter(Mandatory)][string]$Uri, [int]$TimeoutSec = 30, [long]$MaxBytes = 1MB)
 
-    $resp = Invoke-WebRequest -Uri $Uri -Method Get -TimeoutSec $TimeoutSec -MaximumRedirection 5 -ErrorAction Stop
-    $length = if ($resp.RawContentLength) { [long]$resp.RawContentLength } else { [Text.Encoding]::UTF8.GetByteCount([string]$resp.Content) }
-    if ($length -gt $MaxBytes) { throw "Response from '$Uri' is $length bytes, over the $MaxBytes byte limit." }
-    $resp
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $true
+    $handler.MaxAutomaticRedirections = 5
+    $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::All
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan   # governed by $cts instead
+    $cts = [System.Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSec))
+    $resp = $null; $stream = $null
+    try {
+        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Uri)
+        $req.Headers.Accept.ParseAdd('application/json, application/jwk-set+json;q=0.9, */*;q=0.1')
+        try {
+            $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cts.Token).GetAwaiter().GetResult()
+        }
+        catch [System.Threading.Tasks.TaskCanceledException] { throw "Request to '$Uri' timed out after $TimeoutSec s." }
+        if (-not $resp.IsSuccessStatusCode) { throw "GET '$Uri' returned HTTP $([int]$resp.StatusCode) $($resp.ReasonPhrase)." }
+
+        $declared = $resp.Content.Headers.ContentLength
+        if ($null -ne $declared -and $declared -gt $MaxBytes) {
+            throw "Response from '$Uri' declares $declared bytes, over the $MaxBytes byte limit."
+        }
+
+        $stream = $resp.Content.ReadAsStreamAsync($cts.Token).GetAwaiter().GetResult()
+        $buffer = [byte[]]::new(16KB)
+        $body = [System.IO.MemoryStream]::new()
+        try {
+            while (($n = $stream.ReadAsync($buffer, 0, $buffer.Length, $cts.Token).GetAwaiter().GetResult()) -gt 0) {
+                if ($body.Length + $n -gt $MaxBytes) { throw "Response from '$Uri' exceeded the $MaxBytes byte limit; download aborted." }
+                $body.Write($buffer, 0, $n)
+            }
+        }
+        catch [System.OperationCanceledException] { throw "Reading the response from '$Uri' timed out after $TimeoutSec s." }
+
+        $contentType = if ($resp.Content.Headers.ContentType) { $resp.Content.Headers.ContentType.ToString() }
+        [pscustomobject]@{
+            StatusCode   = [int]$resp.StatusCode
+            Content      = ConvertFrom-HttpBody -Bytes $body.ToArray() -ContentType $contentType
+            ContentType  = $contentType
+            CacheControl = if ($resp.Headers.CacheControl) { $resp.Headers.CacheControl.ToString() }
+            Length       = $body.Length
+        }
+    }
+    finally {
+        if ($stream) { $stream.Dispose() }
+        if ($resp) { $resp.Dispose() }
+        $cts.Dispose(); $client.Dispose()
+    }
+}
+
+function ConvertFrom-HttpBody {
+    <#
+        Decodes a response body to text whatever Content-Type it was served with
+        (application/octet-stream, text/plain, missing). JSON is UTF-8 (RFC 8259 section 8.1);
+        an explicit charset is honoured when .NET knows it, and a BOM is dropped.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes, [string]$ContentType)
+
+    $encoding = [Text.UTF8Encoding]::new($false)
+    if ($ContentType -match 'charset\s*=\s*"?([^";\s]+)') {
+        try { $encoding = [Text.Encoding]::GetEncoding($Matches[1]) } catch { Write-Verbose "Unknown charset '$($Matches[1])'; using UTF-8." }
+    }
+    $text = $encoding.GetString($Bytes)
+    $text.TrimStart([char]0xFEFF)
 }
 
 function Assert-JwksUri {
@@ -69,6 +136,7 @@ function Resolve-JwksSource {
     if ($Issuer) {
         $discoveryUri = $Issuer.TrimEnd('/') + '/.well-known/openid-configuration'
         Write-Verbose "OIDC discovery: $discoveryUri"
+        # Content is always a decoded string (see ConvertFrom-HttpBody), even when served as application/octet-stream.
         $doc = (Invoke-JwksWebRequest -Uri $discoveryUri).Content | ConvertFrom-Json -ErrorAction Stop
         if (-not $doc.jwks_uri) { throw "OpenID configuration at '$discoveryUri' has no jwks_uri." }
         Assert-JwksUri -JwksUri $doc.jwks_uri -Issuer $Issuer
@@ -81,12 +149,10 @@ function Resolve-JwksSource {
         $resp = Invoke-JwksWebRequest -Uri $Uri
         $result.Source = $Uri
         $result.JwksUri = $Uri
-        $result.StatusCode = [int]$resp.StatusCode
-        $result.ContentType = ($resp.Headers['Content-Type'] | Select-Object -First 1)
-        $result.CacheControl = ($resp.Headers['Cache-Control'] | Select-Object -First 1)
-        $content = $resp.Content
-        if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
-        $result.Json = $content
+        $result.StatusCode = $resp.StatusCode
+        $result.ContentType = $resp.ContentType
+        $result.CacheControl = $resp.CacheControl
+        $result.Json = $resp.Content
         return [pscustomobject]$result
     }
 
