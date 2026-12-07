@@ -1,0 +1,143 @@
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
+
+BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '..' 'JwksProbe.psd1') -Force
+
+    function New-TestJwk {
+        param([int]$Bits = 2048, [string]$Kid = 'k1', [switch]$WithCert, [switch]$MismatchCert)
+        $rsa = [System.Security.Cryptography.RSA]::Create($Bits)
+        $p = $rsa.ExportParameters($false)
+        $b64u = { param($b) [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+        $jwk = [ordered]@{ kty = 'RSA'; kid = $Kid; use = 'sig'; alg = 'RS256'; n = (& $b64u $p.Modulus); e = (& $b64u $p.Exponent) }
+        if ($WithCert) {
+            $certKey = if ($MismatchCert) { [System.Security.Cryptography.RSA]::Create(2048) } else { $rsa }
+            $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=JwksProbe Test', $certKey, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            $cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(30))
+            $der = $cert.RawData
+            $jwk.x5c = @([Convert]::ToBase64String($der))
+            $jwk.x5t = & $b64u ([System.Security.Cryptography.SHA1]::HashData($der))
+        }
+        [pscustomobject]@{ Jwk = $jwk; Rsa = $rsa }
+    }
+
+    function New-TestToken {
+        param($Rsa, [string]$Kid = 'k1', [string]$Alg = 'RS256')
+        $b64u = { param($s) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s)).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+        $h = if ($Kid) { @{ alg = $Alg; typ = 'JWT'; kid = $Kid } } else { @{ alg = $Alg; typ = 'JWT' } }
+        $c = @{ iss = 'https://issuer.example'; aud = 'jwks-tolerance-test'; exp = 4102444800 }
+        $si = (& $b64u ($h | ConvertTo-Json -Compress)) + '.' + (& $b64u ($c | ConvertTo-Json -Compress))
+        $sig = $Rsa.SignData([Text.Encoding]::ASCII.GetBytes($si), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $si + '.' + [Convert]::ToBase64String($sig).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    }
+
+    function Invoke-Ref {
+        param([string]$Jwks, [string]$Token)
+        & (Get-Module JwksProbe) { param($j, $t) Invoke-ReferenceVerifier -JwksJson $j -Token $t -Issuer 'https://issuer.example' -Audience 'jwks-tolerance-test' } $Jwks $Token
+    }
+}
+
+Describe 'Get-JwksKey' {
+    It 'computes the RFC 7638 section 3.1 example thumbprint' {
+        $json = '{"keys":[{"kty":"RSA","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB","alg":"RS256","kid":"2011-04-29"}]}'
+        $k = Get-JwksKey -Json $json
+        $k.Thumbprint | Should -BeExactly 'NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs'
+        $k.KeySize | Should -Be 2048
+    }
+    It 'returns unknown keys flagged rather than dropping them' {
+        $json = '{"keys":[{"kty":"GREASE-0a0a","kid":"g","grease-a":"AAAA"},{"kty":"RSA","kid":"r","n":"AQAB","e":"AQAB"}]}'
+        $k = @(Get-JwksKey -Json $json)
+        $k.Count | Should -Be 2
+        $k[0].Understood | Should -BeFalse
+        $k[0].ExtensionMembers | Should -Contain 'grease-a'
+    }
+    It 'rejects a document without a keys array' {
+        { Get-JwksKey -Json '{"key":[]}' } | Should -Throw '*keys*'
+    }
+}
+
+Describe 'Test-JwksPublisher' {
+    It 'reports nothing for a clean key with a matching certificate' {
+        $t = New-TestJwk -WithCert
+        $json = @{ keys = @($t.Jwk) } | ConvertTo-Json -Depth 5
+        @(Test-JwksPublisher -Json $json -MinimumSeverity Warning) | Should -HaveCount 0
+    }
+    It 'flags a certificate that does not match the key (JWKS010)' {
+        $t = New-TestJwk -WithCert -MismatchCert
+        $json = @{ keys = @($t.Jwk) } | ConvertTo-Json -Depth 5
+        (Test-JwksPublisher -Json $json).RuleId | Should -Contain 'JWKS010'
+    }
+    It 'flags published private key material as Critical (JWKS002)' {
+        $json = '{"keys":[{"kty":"EC","kid":"e","crv":"P-256","x":"' + ('A' * 43) + '","y":"' + ('A' * 43) + '","d":"' + ('A' * 43) + '"}]}'
+        $f = Test-JwksPublisher -Json $json | Where-Object RuleId -eq 'JWKS002'
+        $f.Severity | Should -Be 'Critical'
+    }
+    It 'flags symmetric keys (JWKS003)' {
+        (Test-JwksPublisher -Json '{"keys":[{"kty":"oct","kid":"s","k":"c2VjcmV0"}]}').RuleId | Should -Contain 'JWKS003'
+    }
+    It 'flags weak RSA (JWKS005), wrong-case kty (JWKS014) and alg/kty mismatch (JWKS006)' {
+        $weak = New-TestJwk -Bits 1024
+        $j = $weak.Jwk; $bad = [ordered]@{ kty = 'rsa'; kid = 'lc'; n = $j.n; e = $j.e }; $mis = [ordered]@{ kty = 'RSA'; kid = 'm'; alg = 'ES256'; n = $j.n; e = $j.e }
+        $ids = (Test-JwksPublisher -Json (@{ keys = @($j, $bad, $mis) } | ConvertTo-Json -Depth 5)).RuleId
+        $ids | Should -Contain 'JWKS005'
+        $ids | Should -Contain 'JWKS014'
+        $ids | Should -Contain 'JWKS006'
+    }
+    It 'treats post-quantum and unknown key types as Info, not errors' {
+        $json = '{"keys":[{"kty":"AKP","kid":"pq","alg":"ML-DSA-44","pub":"AAAA"},{"kty":"FUTURE","kid":"f"}]}'
+        $f = @(Test-JwksPublisher -Json $json | Where-Object RuleId -eq 'JWKS013')
+        $f | Should -HaveCount 2
+        $f.Severity | Sort-Object -Unique | Should -Be 'Info'
+    }
+    It 'flags duplicate kids and use+key_ops together' {
+        $a = (New-TestJwk -Kid 'dup').Jwk; $b = (New-TestJwk -Kid 'dup').Jwk; $b.key_ops = @('verify')
+        $ids = (Test-JwksPublisher -Json (@{ keys = @($a, $b) } | ConvertTo-Json -Depth 5)).RuleId
+        $ids | Should -Contain 'JWKS007'
+        $ids | Should -Contain 'JWKS009'
+    }
+}
+
+Describe 'Reference verifier' {
+    BeforeAll {
+        $script:signer = New-TestJwk -Kid 'k1'
+        $script:token = New-TestToken -Rsa $signer.Rsa -Kid 'k1'
+    }
+    It 'verifies with the signing key' {
+        (Invoke-Ref (@{ keys = @($signer.Jwk) } | ConvertTo-Json -Depth 5) $token).Verified | Should -BeTrue
+    }
+    It 'ignores an unknown key type next to the signer' {
+        $json = '{"keys":[{"kty":"FUTURE","kid":"k1","d":{"x":1}},' + ($signer.Jwk | ConvertTo-Json -Compress) + ']}'
+        (Invoke-Ref $json $token).Verified | Should -BeTrue
+    }
+    It 'rejects alg none' {
+        $none = ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"alg":"none"}')).TrimEnd('=')) + '.' + $token.Split('.')[1] + '.'
+        (Invoke-Ref (@{ keys = @($signer.Jwk) } | ConvertTo-Json -Depth 5) $none).Verified | Should -BeFalse
+    }
+    It 'rejects a kid that matches no key, even when another key would verify' {
+        $other = [ordered]@{}; foreach ($kv in $signer.Jwk.GetEnumerator()) { $other[$kv.Key] = $kv.Value }; $other.kid = 'k2'
+        (Invoke-Ref (@{ keys = @($other) } | ConvertTo-Json -Depth 5) $token).Reason | Should -Be 'no-eligible-key'
+    }
+    It 'rejects a 1024-bit RSA signer' {
+        $weak = New-TestJwk -Bits 1024
+        $t = New-TestToken -Rsa $weak.Rsa
+        (Invoke-Ref (@{ keys = @($weak.Jwk) } | ConvertTo-Json -Depth 5) $t).Verified | Should -BeFalse
+    }
+    It 'selects a key for a token without kid' {
+        $t = New-TestToken -Rsa $signer.Rsa -Kid $null
+        (Invoke-Ref (@{ keys = @($signer.Jwk) } | ConvertTo-Json -Depth 5) $t).Verified | Should -BeTrue
+    }
+}
+
+Describe 'Test-JwksOssification' -Tag 'Network' {
+    It 'Reference verifier passes the whole jwt-ossification-tests suite' {
+        $s = Test-JwksOssification -Verifier Reference -Summary
+        $s.Total | Should -BeGreaterThan 50
+        $s.Verdict | Should -Be 'COMPLIANT'
+    }
+    It 'classifies deviations from a scriptblock verifier' {
+        $r = Get-JwksTestCase -Name '00-baseline', 'M01*' | Test-JwksOssification -ScriptBlock { $true }
+        ($r | Where-Object Name -eq '00-baseline').Result | Should -Be 'Pass'
+        ($r | Where-Object Name -like 'M01*').Result | Should -Be 'Unsafe'
+        $r2 = Get-JwksTestCase -Name '00-baseline' | Test-JwksOssification -ScriptBlock { $false }
+        $r2.Result | Should -Be 'Ossified'
+    }
+}

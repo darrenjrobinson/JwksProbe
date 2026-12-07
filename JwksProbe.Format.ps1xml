@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+  <ViewDefinitions>
+    <View>
+      <Name>JwksProbe.OssificationResult</Name>
+      <ViewSelectedBy><TypeName>JwksProbe.OssificationResult</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Result</Label><Width>9</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Name</Label><Width>40</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Expected</Label><Width>8</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Actual</Label><Width>6</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Reason</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries><TableRowEntry><TableColumnItems>
+          <TableColumnItem><PropertyName>Result</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Expected</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Actual</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Reason</PropertyName></TableColumnItem>
+        </TableColumnItems></TableRowEntry></TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>JwksProbe.Finding</Name>
+      <ViewSelectedBy><TypeName>JwksProbe.Finding</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Severity</Label><Width>8</Width></TableColumnHeader>
+          <TableColumnHeader><Label>RuleId</Label><Width>7</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Kid</Label><Width>28</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Message</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries><TableRowEntry><TableColumnItems>
+          <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>RuleId</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Kid</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Message</PropertyName></TableColumnItem>
+        </TableColumnItems></TableRowEntry></TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>JwksProbe.Key</Name>
+      <ViewSelectedBy><TypeName>JwksProbe.Key</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Kid</Label><Width>30</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Kty</Label><Width>5</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Alg</Label><Width>10</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Use</Label><Width>4</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Size</Label><Width>5</Width></TableColumnHeader>
+          <TableColumnHeader><Label>CertNotAfter</Label><Width>20</Width></TableColumnHeader>
+          <TableColumnHeader><Label>ExtensionMembers</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries><TableRowEntry><TableColumnItems>
+          <TableColumnItem><PropertyName>Kid</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Kty</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Alg</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>Use</PropertyName></TableColumnItem>
+          <TableColumnItem><PropertyName>KeySize</PropertyName></TableColumnItem>
+          <TableColumnItem><ScriptBlock>if ($_.CertNotAfter) { $_.CertNotAfter.ToString('yyyy-MM-dd') }</ScriptBlock></TableColumnItem>
+          <TableColumnItem><ScriptBlock>$_.ExtensionMembers -join ', '</ScriptBlock></TableColumnItem>
+        </TableColumnItems></TableRowEntry></TableRowEntries>
+      </TableControl>
+    </View>
+  </ViewDefinitions>
+</Configuration>
