@@ -46,116 +46,124 @@ function Test-JwksPublisher {
     process {
         $src = Resolve-JwksSource -Uri $Uri -Issuer $Issuer -TenantId $TenantId -Cloud $Cloud -Path $Path -Json $Json
         $rank = @{ Info = 0; Warning = 1; Error = 2; Critical = 3 }
-        $findings = [System.Collections.Generic.List[psobject]]::new()
-        $add = {
-            param($Id, $Severity, $Kid, $Message, $Reference)
-            $findings.Add([pscustomobject]@{
-                    PSTypeName = 'JwksProbe.Finding'
-                    RuleId     = $Id
-                    Severity   = $Severity
-                    Kid        = $Kid
-                    Message    = $Message
-                    Reference  = $Reference
-                    Source     = $src.Source
-                })
-        }
-
-        if ($src.JwksUri) {
-            $served = if ($src.FinalUri) { $src.FinalUri } else { $src.JwksUri }
-            if (([uri]$served).Scheme -ne 'https') { & $add 'JWKS015' 'Error' $null "JWKS is served over plain HTTP ($served); keys can be substituted in transit." 'RFC 7517 section 9.3' }
-            if ($src.FinalUri -and $src.FinalUri -ne ([uri]$src.JwksUri).AbsoluteUri) { & $add 'JWKS016' 'Info' $null "jwks_uri redirects to '$($src.FinalUri)'; relying parties that do not follow redirects will fail to fetch keys." 'RFC 7517 section 8.5' }
-            if ($src.JwksUriHostDiffers) { & $add 'JWKS016' 'Info' $null "jwks_uri host '$(([uri]$src.JwksUri).Host)' differs from the issuer host. Common and legitimate, but confirm the host is controlled by the issuer." 'OpenID Connect Discovery section 3' }
-            $ct = ($src.ContentType -split ';')[0].Trim()
-            if ($ct -notin 'application/json', 'application/jwk-set+json') { & $add 'JWKS016' 'Info' $null "Content-Type is '$($src.ContentType)'; expected application/json or application/jwk-set+json." 'RFC 7517 section 8.5.1' }
-            if (-not $src.CacheControl) { & $add 'JWKS016' 'Info' $null 'No Cache-Control header; relying parties cannot tell how long to cache keys, which affects rotation.' 'OpenID Connect Core section 10.1.1' }
-        }
-
-        $root = $null
-        try { $root = ConvertFrom-JwksJson $src.Json } catch { & $add 'JWKS001' 'Error' $null "Not valid JSON: $($_.Exception.Message)" 'RFC 7517 section 5' }
-        $keys = if ($null -ne $root) { Get-JsonMember $root 'keys' }
-        if ($null -ne $root -and ($root.ValueKind -ne 'Object' -or $null -eq $keys -or $keys.ValueKind -ne 'Array')) {
-            & $add 'JWKS001' 'Error' $null 'Top-level object has no "keys" array.' 'RFC 7517 section 5'
-        }
-        if ($null -ne $keys -and $keys.ValueKind -eq 'Array') {
-            $topExt = @($root.EnumerateObject() | Where-Object Name -cne 'keys' | ForEach-Object Name)
-            if ($topExt) { & $add 'JWKS012' 'Info' $null "JWK Set has extension members: $($topExt -join ', ')." 'RFC 7517 section 5' }
-
-            $seen = @{}
-            $idx = -1
-            foreach ($k in $keys.EnumerateArray()) {
-                $idx++
-                $info = Get-JwkInfo -Jwk $k -Index $idx -Source $src.Source
-                $id = if ($info.Kid) { $info.Kid } else { "keys[$idx]" }
-                if ($k.ValueKind -ne 'Object') { & $add 'JWKS004' 'Error' $id "Entry is $($k.ValueKind), not a JWK object." 'RFC 7517 section 5'; continue }
-
-                $kty = $info.Kty
-                if ($null -eq $kty -or $kty -eq '<invalid>') { & $add 'JWKS004' 'Error' $id 'Missing or non-string "kty".' 'RFC 7517 section 4.1'; continue }
-
-                $ci = $script:KnownKty | Where-Object { $_ -eq $kty -and $_ -cne $kty }
-                if ($ci) { & $add 'JWKS014' 'Warning' $id "kty '$kty' should be '$ci'; kty values are case-sensitive, so relying parties treat this as an unknown key type." 'RFC 7517 section 4.1' }
-
-                if ($info.HasPrivateMaterial) {
-                    $priv = @($k.EnumerateObject() | Where-Object { $script:PrivateJwkMembers -ccontains $_.Name } | ForEach-Object Name)
-                    if ($script:KnownKty -ccontains $kty -and $kty -cne 'oct') { & $add 'JWKS002' 'Critical' $id "Private key members published: $($priv -join ', '). Rotate this key now." 'RFC 7517 section 9.2' }
-                    elseif ($script:KnownKty -cnotcontains $kty) { & $add 'JWKS002' 'Warning' $id "Unknown key type uses member name(s) registered for private key material: $($priv -join ', '). Check nothing secret is published." 'RFC 7517 section 9.2' }
-                }
-                if ($kty -ceq 'oct') { & $add 'JWKS003' 'Critical' $id 'Symmetric key in a public JWKS. Anyone can forge tokens with it.' 'RFC 7518 section 6.4' }
-
-                if ($script:KnownKty -cnotcontains $kty) {
-                    if (-not $ci) { & $add 'JWKS013' 'Info' $id "Unknown kty '$kty'. Compliant relying parties ignore it; ossified ones reject the whole set." 'RFC 7517 section 5' }
-                }
-                elseif ($kty -cin 'AKP', 'OKP') {
-                    & $add 'JWKS013' 'Info' $id "kty '$kty' ($($info.Alg ?? $info.Crv)) is not supported by many relying parties. Compliant ones ignore it; ossified ones reject the whole set." 'RFC 7517 section 5'
-                }
-
-                if ($script:RequiredJwkMembers.ContainsKey($kty) -and $script:KnownKty -ccontains $kty) {
-                    foreach ($m in $script:RequiredJwkMembers[$kty]) {
-                        try { $v = Get-JsonString $k $m; if ($null -eq $v) { & $add 'JWKS004' 'Error' $id "$kty key is missing required member '$m'." 'RFC 7518 section 6' } elseif ($m -cin 'n', 'e', 'x', 'y', 'k', 'pub') { $null = ConvertFrom-Base64Url $v } }
-                        catch { & $add 'JWKS004' 'Error' $id "Member '$m' is malformed: $($_.Exception.Message)" 'RFC 7518 section 6' }
-                    }
-                }
-                if ($kty -ceq 'EC' -and $info.Crv -and $script:EcCoordLen.ContainsKey($info.Crv)) {
-                    foreach ($m in 'x', 'y') {
-                        try { $len = (ConvertFrom-Base64Url (Get-JsonString $k $m)).Length; if ($len -ne $script:EcCoordLen[$info.Crv]) { & $add 'JWKS004' 'Error' $id "EC '$m' is $len bytes; $($info.Crv) needs $($script:EcCoordLen[$info.Crv])." 'RFC 7518 section 6.2.1.2' } } catch { Write-Verbose $_.Exception.Message }
-                    }
-                }
-                elseif ($kty -ceq 'EC' -and $info.Crv) { & $add 'JWKS013' 'Info' $id "EC curve '$($info.Crv)' is not widely supported." 'RFC 7518 section 6.2.1.1' }
-
-                if ($kty -ceq 'RSA' -and $info.KeySize -and $info.KeySize -lt 2048) { & $add 'JWKS005' 'Error' $id "RSA modulus is $($info.KeySize) bits; at least 2048 required." 'RFC 7518 section 3.3' }
-
-                if ($info.Alg -and $info.Alg -ne '<invalid>' -and $script:AlgByKty.ContainsKey($kty) -and $script:KnownKty -ccontains $kty) {
-                    if ($script:AlgByKty[$kty] -cnotcontains $info.Alg) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' is not valid for kty '$kty'." 'RFC 7518 section 3.1' }
-                    elseif ($kty -ceq 'EC' -and $script:EcCurveForAlg.ContainsKey($info.Alg) -and $info.Crv -cne $script:EcCurveForAlg[$info.Alg]) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' requires crv '$($script:EcCurveForAlg[$info.Alg])', key declares '$($info.Crv)'." 'RFC 7518 section 3.4' }
-                }
-
-                if ($info.Kid) {
-                    $dupKey = "$kty|$($info.Kid)"
-                    if ($seen.ContainsKey($dupKey)) { & $add 'JWKS007' 'Warning' $id "kid '$($info.Kid)' is used by more than one $kty key; relying parties must fall back to alg/use to pick one." 'RFC 7517 section 4.5' }
-                    $seen[$dupKey] = $true
-                }
-                else { & $add 'JWKS008' 'Warning' $id 'No kid. Relying parties receiving tokens with a kid header cannot select this key.' 'RFC 7517 section 4.5' }
-
-                $hasUse = Test-JsonMember $k 'use'; $hasOps = Test-JsonMember $k 'key_ops'
-                if ($info.Use -and $info.Use -cnotin 'sig', 'enc') { & $add 'JWKS009' 'Warning' $id "use '$($info.Use)' is not 'sig' or 'enc'." 'RFC 7517 section 4.2' }
-                if ($hasOps) {
-                    $ops = Get-JsonMember $k 'key_ops'
-                    if ($ops.ValueKind -ne 'Array') { & $add 'JWKS009' 'Warning' $id 'key_ops is not an array.' 'RFC 7517 section 4.3' }
-                    else {
-                        $list = @($ops.EnumerateArray() | ForEach-Object { $_.ToString() })
-                        if (@($list | Sort-Object -Unique -CaseSensitive).Count -ne $list.Count) { & $add 'JWKS009' 'Warning' $id 'key_ops contains duplicate values.' 'RFC 7517 section 4.3' }
-                    }
-                }
-                if ($hasUse -and $hasOps) { & $add 'JWKS009' 'Warning' $id 'Both use and key_ops are present; RFC 7517 says they SHOULD NOT be used together.' 'RFC 7517 section 4.3' }
-
-                if ($info.ExtensionMembers.Count) { & $add 'JWKS012' 'Info' $id "Extension members: $($info.ExtensionMembers -join ', '). Must be ignored by relying parties; strict parsers may not." 'RFC 7517 section 4' }
-
-                Test-JwkCertificate -Jwk $k -Info $info -Id $id -Add $add
-            }
-        }
-
-        $findings | Where-Object { $rank[$_.Severity] -ge $rank[$MinimumSeverity] } |
+        Get-JwksLintFinding -Source $src | Where-Object { $rank[$_.Severity] -ge $rank[$MinimumSeverity] } |
             Sort-Object { - $rank[$_.Severity] }, RuleId
     }
+}
+
+function Get-JwksLintFinding {
+    # Runs every rule over an already-resolved source (Resolve-JwksSource output), so callers
+    # that also decode the keys (New-JwksPqcReport) lint exactly the copy they decoded.
+    param([Parameter(Mandatory)]$Source)
+    $src = $Source
+    $findings = [System.Collections.Generic.List[psobject]]::new()
+    $add = {
+        param($Id, $Severity, $Kid, $Message, $Reference)
+        $findings.Add([pscustomobject]@{
+                PSTypeName = 'JwksProbe.Finding'
+                RuleId     = $Id
+                Severity   = $Severity
+                Kid        = $Kid
+                Message    = $Message
+                Reference  = $Reference
+                Source     = $src.Source
+            })
+    }
+
+    if ($src.JwksUri) {
+        $served = if ($src.FinalUri) { $src.FinalUri } else { $src.JwksUri }
+        if (([uri]$served).Scheme -ne 'https') { & $add 'JWKS015' 'Error' $null "JWKS is served over plain HTTP ($served); keys can be substituted in transit." 'RFC 7517 section 9.3' }
+        if ($src.FinalUri -and $src.FinalUri -ne ([uri]$src.JwksUri).AbsoluteUri) { & $add 'JWKS016' 'Info' $null "jwks_uri redirects to '$($src.FinalUri)'; relying parties that do not follow redirects will fail to fetch keys." 'RFC 7517 section 8.5' }
+        if ($src.JwksUriHostDiffers) { & $add 'JWKS016' 'Info' $null "jwks_uri host '$(([uri]$src.JwksUri).Host)' differs from the issuer host. Common and legitimate, but confirm the host is controlled by the issuer." 'OpenID Connect Discovery section 3' }
+        $ct = ($src.ContentType -split ';')[0].Trim()
+        if ($ct -notin 'application/json', 'application/jwk-set+json') { & $add 'JWKS016' 'Info' $null "Content-Type is '$($src.ContentType)'; expected application/json or application/jwk-set+json." 'RFC 7517 section 8.5.1' }
+        if (-not $src.CacheControl) { & $add 'JWKS016' 'Info' $null 'No Cache-Control header; relying parties cannot tell how long to cache keys, which affects rotation.' 'OpenID Connect Core section 10.1.1' }
+    }
+
+    $root = $null
+    try { $root = ConvertFrom-JwksJson $src.Json } catch { & $add 'JWKS001' 'Error' $null "Not valid JSON: $($_.Exception.Message)" 'RFC 7517 section 5' }
+    $keys = if ($null -ne $root) { Get-JsonMember $root 'keys' }
+    if ($null -ne $root -and ($root.ValueKind -ne 'Object' -or $null -eq $keys -or $keys.ValueKind -ne 'Array')) {
+        & $add 'JWKS001' 'Error' $null 'Top-level object has no "keys" array.' 'RFC 7517 section 5'
+    }
+    if ($null -ne $keys -and $keys.ValueKind -eq 'Array') {
+        $topExt = @($root.EnumerateObject() | Where-Object Name -cne 'keys' | ForEach-Object Name)
+        if ($topExt) { & $add 'JWKS012' 'Info' $null "JWK Set has extension members: $($topExt -join ', ')." 'RFC 7517 section 5' }
+
+        $seen = @{}
+        $idx = -1
+        foreach ($k in $keys.EnumerateArray()) {
+            $idx++
+            $info = Get-JwkInfo -Jwk $k -Index $idx -Source $src.Source
+            $id = if ($info.Kid) { $info.Kid } else { "keys[$idx]" }
+            if ($k.ValueKind -ne 'Object') { & $add 'JWKS004' 'Error' $id "Entry is $($k.ValueKind), not a JWK object." 'RFC 7517 section 5'; continue }
+
+            $kty = $info.Kty
+            if ($null -eq $kty -or $kty -eq '<invalid>') { & $add 'JWKS004' 'Error' $id 'Missing or non-string "kty".' 'RFC 7517 section 4.1'; continue }
+
+            $ci = $script:KnownKty | Where-Object { $_ -eq $kty -and $_ -cne $kty }
+            if ($ci) { & $add 'JWKS014' 'Warning' $id "kty '$kty' should be '$ci'; kty values are case-sensitive, so relying parties treat this as an unknown key type." 'RFC 7517 section 4.1' }
+
+            if ($info.HasPrivateMaterial) {
+                $priv = @($k.EnumerateObject() | Where-Object { $script:PrivateJwkMembers -ccontains $_.Name } | ForEach-Object Name)
+                if ($script:KnownKty -ccontains $kty -and $kty -cne 'oct') { & $add 'JWKS002' 'Critical' $id "Private key members published: $($priv -join ', '). Rotate this key now." 'RFC 7517 section 9.2' }
+                elseif ($script:KnownKty -cnotcontains $kty) { & $add 'JWKS002' 'Warning' $id "Unknown key type uses member name(s) registered for private key material: $($priv -join ', '). Check nothing secret is published." 'RFC 7517 section 9.2' }
+            }
+            if ($kty -ceq 'oct') { & $add 'JWKS003' 'Critical' $id 'Symmetric key in a public JWKS. Anyone can forge tokens with it.' 'RFC 7518 section 6.4' }
+
+            if ($script:KnownKty -cnotcontains $kty) {
+                if (-not $ci) { & $add 'JWKS013' 'Info' $id "Unknown kty '$kty'. Compliant relying parties ignore it; ossified ones reject the whole set." 'RFC 7517 section 5' }
+            }
+            elseif ($kty -cin 'AKP', 'OKP') {
+                & $add 'JWKS013' 'Info' $id "kty '$kty' ($($info.Alg ?? $info.Crv)) is not supported by many relying parties. Compliant ones ignore it; ossified ones reject the whole set." 'RFC 7517 section 5'
+            }
+
+            if ($script:RequiredJwkMembers.ContainsKey($kty) -and $script:KnownKty -ccontains $kty) {
+                foreach ($m in $script:RequiredJwkMembers[$kty]) {
+                    try { $v = Get-JsonString $k $m; if ($null -eq $v) { & $add 'JWKS004' 'Error' $id "$kty key is missing required member '$m'." 'RFC 7518 section 6' } elseif ($m -cin 'n', 'e', 'x', 'y', 'k', 'pub') { $null = ConvertFrom-Base64Url $v } }
+                    catch { & $add 'JWKS004' 'Error' $id "Member '$m' is malformed: $($_.Exception.Message)" 'RFC 7518 section 6' }
+                }
+            }
+            if ($kty -ceq 'EC' -and $info.Crv -and $script:EcCoordLen.ContainsKey($info.Crv)) {
+                foreach ($m in 'x', 'y') {
+                    try { $len = (ConvertFrom-Base64Url (Get-JsonString $k $m)).Length; if ($len -ne $script:EcCoordLen[$info.Crv]) { & $add 'JWKS004' 'Error' $id "EC '$m' is $len bytes; $($info.Crv) needs $($script:EcCoordLen[$info.Crv])." 'RFC 7518 section 6.2.1.2' } } catch { Write-Verbose $_.Exception.Message }
+                }
+            }
+            elseif ($kty -ceq 'EC' -and $info.Crv) { & $add 'JWKS013' 'Info' $id "EC curve '$($info.Crv)' is not widely supported." 'RFC 7518 section 6.2.1.1' }
+
+            if ($kty -ceq 'RSA' -and $info.KeySize -and $info.KeySize -lt 2048) { & $add 'JWKS005' 'Error' $id "RSA modulus is $($info.KeySize) bits; at least 2048 required." 'RFC 7518 section 3.3' }
+
+            if ($info.Alg -and $info.Alg -ne '<invalid>' -and $script:AlgByKty.ContainsKey($kty) -and $script:KnownKty -ccontains $kty) {
+                if ($script:AlgByKty[$kty] -cnotcontains $info.Alg) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' is not valid for kty '$kty'." 'RFC 7518 section 3.1' }
+                elseif ($kty -ceq 'EC' -and $script:EcCurveForAlg.ContainsKey($info.Alg) -and $info.Crv -cne $script:EcCurveForAlg[$info.Alg]) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' requires crv '$($script:EcCurveForAlg[$info.Alg])', key declares '$($info.Crv)'." 'RFC 7518 section 3.4' }
+            }
+
+            if ($info.Kid) {
+                $dupKey = "$kty|$($info.Kid)"
+                if ($seen.ContainsKey($dupKey)) { & $add 'JWKS007' 'Warning' $id "kid '$($info.Kid)' is used by more than one $kty key; relying parties must fall back to alg/use to pick one." 'RFC 7517 section 4.5' }
+                $seen[$dupKey] = $true
+            }
+            else { & $add 'JWKS008' 'Warning' $id 'No kid. Relying parties receiving tokens with a kid header cannot select this key.' 'RFC 7517 section 4.5' }
+
+            $hasUse = Test-JsonMember $k 'use'; $hasOps = Test-JsonMember $k 'key_ops'
+            if ($info.Use -and $info.Use -cnotin 'sig', 'enc') { & $add 'JWKS009' 'Warning' $id "use '$($info.Use)' is not 'sig' or 'enc'." 'RFC 7517 section 4.2' }
+            if ($hasOps) {
+                $ops = Get-JsonMember $k 'key_ops'
+                if ($ops.ValueKind -ne 'Array') { & $add 'JWKS009' 'Warning' $id 'key_ops is not an array.' 'RFC 7517 section 4.3' }
+                else {
+                    $list = @($ops.EnumerateArray() | ForEach-Object { $_.ToString() })
+                    if (@($list | Sort-Object -Unique -CaseSensitive).Count -ne $list.Count) { & $add 'JWKS009' 'Warning' $id 'key_ops contains duplicate values.' 'RFC 7517 section 4.3' }
+                }
+            }
+            if ($hasUse -and $hasOps) { & $add 'JWKS009' 'Warning' $id 'Both use and key_ops are present; RFC 7517 says they SHOULD NOT be used together.' 'RFC 7517 section 4.3' }
+
+            if ($info.ExtensionMembers.Count) { & $add 'JWKS012' 'Info' $id "Extension members: $($info.ExtensionMembers -join ', '). Must be ignored by relying parties; strict parsers may not." 'RFC 7517 section 4' }
+
+            Test-JwkCertificate -Jwk $k -Info $info -Id $id -Add $add
+        }
+    }
+
+    $findings
 }
 
 function Test-JwkCertificate {
