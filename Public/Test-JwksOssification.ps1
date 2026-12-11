@@ -34,7 +34,8 @@ function Test-JwksOssification {
     .PARAMETER Case
         Test cases from Get-JwksTestCase (pipeline). Defaults to the whole suite.
     .PARAMETER Summary
-        Emit one summary object instead of per-case results.
+        Emit one summary object instead of per-case results. Its Cases property lists every case
+        that was run, which New-JwksPqcReport uses to confirm the post-quantum cases were covered.
     .EXAMPLE
         Test-JwksOssification -Verifier Reference
     .EXAMPLE
@@ -129,6 +130,7 @@ function Test-JwksOssification {
             Unsafe     = @($results | Where-Object Result -eq 'Unsafe').Count
             Verdict    = if (@($fail | Where-Object Result -eq 'Unsafe').Count) { 'UNSAFE' } elseif ($fail.Count) { 'OSSIFIED' } else { 'COMPLIANT' }
             Failures   = $fail | ForEach-Object { "$($_.Result): $($_.Name)" }
+            Cases      = @($results | ForEach-Object Name)
         }
     }
 }

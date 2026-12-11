@@ -11,8 +11,12 @@ function New-JwksPqcReport {
              published yet, and any key types relying parties may not understand.
           2. Runs the jwt-ossification-tests suite against each -Verifier, and/or summarises results you
              pass in with -OssificationResult (from Test-JwksOssification -ScriptBlock / -Command).
-             A verifier is PQC-ready when it passes every post-quantum (A*) case. Failing an unknown key
-             type (B*) case is reported separately: it survives today's ML-DSA keys but not every future type.
+             A verifier is PQC-ready when it was run against every post-quantum (A*) case in the suite
+             and passed them all. A run that skipped some of them (a filtered case list, or a -Summary
+             from an older module version, which does not list the cases run) is reported as not
+             confirmed (Amber), and applications linked to it stay unassessed.
+             Failing an unknown key type (B*) case is reported separately: it survives today's ML-DSA
+             keys but not every future type.
           3. Rates each application in -ApplicationRegister (CSV path or objects).
           4. Compares with the previous report's JSON (newest JwksPqcReport-*.json in -OutputPath,
              or -PreviousReport) and lists what changed.
@@ -35,7 +39,8 @@ function New-JwksPqcReport {
                           linked apps do not consume a JWKS and are rated NotApplicable. Blank is treated
                           as in scope.
           Verifier        Optional. A tested verifier this app uses, matched against verifier names in the
-                          report (e.g. 'Microsoft.IdentityModel'). The app takes that verifier's result
+                          report: the exact name, or the start of a name (e.g. 'Microsoft.IdentityModel')
+                          when that identifies one verifier only. The app takes that verifier's result
                           when VerifierStatus is blank.
           VerifierStatus  Compliant, Ossified, Partial, Unsafe or Unknown: the app's own assessment, e.g. vendor
                           answer or Test-JwksOssification verdict.
@@ -97,6 +102,9 @@ function New-JwksPqcReport {
     # the cmdlets used while assessing, some of which honour $WhatIfPreference.
     $WhatIfPreference = $false
     $moduleVersion = if ($MyInvocation.MyCommand.Module) { [string]$MyInvocation.MyCommand.Module.Version } else { '0.0' }
+    # .NET file APIs resolve a relative path against the process working directory, which Set-Location
+    # does not change. Resolve once through the PowerShell provider so every step uses the same folder.
+    $OutputPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath)
 
     # 1. Identity providers
     $sources = [System.Collections.Generic.List[hashtable]]::new()
@@ -113,18 +121,19 @@ function New-JwksPqcReport {
 
     # 2. Verifiers
     $verifiers = [System.Collections.Generic.List[psobject]]::new()
+    $expectedPqc = @(if ($Verifier -or $OssificationResult) { Get-PqcExpectedCase })
     foreach ($v in $Verifier) {
         Write-Verbose "Running ossification suite against $v"
         $run = @{ Verifier = $v }
         if ($v -eq 'MicrosoftIdentityModel' -and $IdentityModelVersion) { $run.IdentityModelVersion = $IdentityModelVersion }
-        try { $verifiers.Add((ConvertTo-PqcVerifierSummary -Result @(Test-JwksOssification @run -ErrorAction Stop))) }
+        try { $verifiers.Add((ConvertTo-PqcVerifierSummary -Result @(Test-JwksOssification @run -ErrorAction Stop) -ExpectedPqcCase $expectedPqc)) }
         catch { $verifiers.Add((New-PqcVerifierError -Name $v -Message $_.Exception.Message)) }
     }
     if ($OssificationResult) {
         $summaries = @($OssificationResult | Where-Object { $_.PSObject.TypeNames -contains 'JwksProbe.OssificationSummary' -or ($null -ne $_.Verdict -and $null -ne $_.Failures) })
         $perCase = @($OssificationResult | Where-Object { $summaries -notcontains $_ -and $null -ne $_.Result -and $null -ne $_.Name })
-        foreach ($sm in $summaries) { $verifiers.Add((ConvertTo-PqcVerifierSummary -Summary $sm)) }
-        foreach ($g in ($perCase | Group-Object Verifier)) { $verifiers.Add((ConvertTo-PqcVerifierSummary -Result $g.Group)) }
+        foreach ($sm in $summaries) { $verifiers.Add((ConvertTo-PqcVerifierSummary -Summary $sm -ExpectedPqcCase $expectedPqc)) }
+        foreach ($g in ($perCase | Group-Object Verifier)) { $verifiers.Add((ConvertTo-PqcVerifierSummary -Result $g.Group -ExpectedPqcCase $expectedPqc)) }
     }
 
     # 3. Applications
@@ -139,7 +148,8 @@ function New-JwksPqcReport {
     $addReason = { param($Level, $Text) $reasons.Add([pscustomobject]@{ Level = $Level; Text = $Text }) }
     foreach ($v in $verifiers) {
         if ($v.Error) { & $addReason 'Amber' "Verifier '$($v.Name)' could not be tested: $($v.Error)"; continue }
-        if (-not $v.PqcReady) { & $addReason 'Red' "Verifier '$($v.Name)' rejects whole key sets that contain post-quantum keys ($($v.PqcFailures) case(s)). Applications using it will fail sign-in when the identity provider publishes an ML-DSA key." }
+        if ($v.PqcFailures) { & $addReason 'Red' "Verifier '$($v.Name)' rejects whole key sets that contain post-quantum keys ($($v.PqcFailures) case(s)). Applications using it will fail sign-in when the identity provider publishes an ML-DSA key." }
+        elseif (-not $v.PqcReady) { & $addReason 'Amber' "Verifier '$($v.Name)' is not confirmed PQC-ready. $($v.PqcCoverageNote)" }
         if ($v.UnknownKtyFailures) { & $addReason 'Amber' "Verifier '$($v.Name)' tolerates today's post-quantum keys but rejects whole key sets over $($v.UnknownKtyFailures) other unknown key type case(s). A future key type could still break it." }
         if ($v.OtherOssified) { & $addReason 'Amber' "Verifier '$($v.Name)' rejects valid tokens in $($v.OtherOssified) key-selection case(s); these can break sign-in during key rotation or key-set changes." }
         if ($v.Unsafe) { & $addReason 'Amber' "Verifier '$($v.Name)' accepts $($v.Unsafe) token(s) an RFC-compliant verifier would reject (key-selection or algorithm policy). Not a PQC blocker; review with the application owner." }
@@ -305,32 +315,60 @@ function Test-PqcKey {
     ($Info.Kty -ceq 'AKP') -or ([string]$Info.Alg -match '^(ML-DSA|SLH-DSA)')
 }
 
+function Get-PqcExpectedCase {
+    # Names of the post-quantum (A*) cases in the suite this module version is pinned to. A verifier is
+    # only called PQC-ready when its results cover all of them. Emits nothing when the suite is unavailable.
+    try { Get-JwksTestCase -Name 'A*' -ErrorAction Stop | ForEach-Object Name }
+    catch { Write-Verbose "Could not load the test suite to check post-quantum case coverage: $($_.Exception.Message)" }
+}
+
 function ConvertTo-PqcVerifierSummary {
     # From per-case Test-JwksOssification results (-Result) or a -Summary object (-Summary).
-    param([psobject[]]$Result, [psobject]$Summary)
+    # -ExpectedPqcCase is the suite's post-quantum case names (Get-PqcExpectedCase). Readiness is only
+    # claimed when every one of them was run: passing a subset says nothing about the rest.
+    param([psobject[]]$Result, [psobject]$Summary, [string[]]$ExpectedPqcCase)
+    $ran = $null   # names of every case run, when the input records them
     if ($Summary) {
         $fails = @($Summary.Failures | Where-Object { $_ })
         $names = @($fails | ForEach-Object { [pscustomobject]@{ Result = ($_ -split ':\s*', 2)[0]; Name = ($_ -split ':\s*', 2)[1] } })
-        $s = [ordered]@{ Name = [string]$Summary.Verifier; Suite = $Summary.Suite; Total = [int]$Summary.Total; Passed = [int]$Summary.Passed; Ossified = [int]$Summary.Ossified; Unsafe = [int]$Summary.Unsafe; PqcTotal = $null; UnknownKtyTotal = $null }
+        if ($null -ne $Summary.Cases) { $ran = @($Summary.Cases | ForEach-Object { [string]$_ }) }
+        $s = [ordered]@{ Name = [string]$Summary.Verifier; Suite = $Summary.Suite; Total = [int]$Summary.Total; Passed = [int]$Summary.Passed; Ossified = [int]$Summary.Ossified; Unsafe = [int]$Summary.Unsafe }
     }
     else {
         $names = @($Result | Where-Object Result -ne 'Pass' | ForEach-Object { [pscustomobject]@{ Result = $_.Result; Name = $_.Name } })
+        $ran = @($Result | ForEach-Object { [string]$_.Name })
         $s = [ordered]@{
-            Name            = [string]($Result | Select-Object -First 1).Verifier
-            Suite           = $null
-            Total           = $Result.Count
-            Passed          = @($Result | Where-Object Result -eq 'Pass').Count
-            Ossified        = @($Result | Where-Object Result -eq 'Ossified').Count
-            Unsafe          = @($Result | Where-Object Result -eq 'Unsafe').Count
-            PqcTotal        = @($Result | Where-Object Name -match '^A\d').Count
-            UnknownKtyTotal = @($Result | Where-Object Name -match '^B\d').Count
+            Name     = [string]($Result | Select-Object -First 1).Verifier
+            Suite    = $null
+            Total    = $Result.Count
+            Passed   = @($Result | Where-Object Result -eq 'Pass').Count
+            Ossified = @($Result | Where-Object Result -eq 'Ossified').Count
+            Unsafe   = @($Result | Where-Object Result -eq 'Unsafe').Count
         }
         if (-not $s.Name) { $s.Name = 'Unnamed verifier' }
     }
+    $s.PqcTotal = if ($null -ne $ran) { @($ran | Where-Object { $_ -match '^A\d' }).Count }
+    $s.UnknownKtyTotal = if ($null -ne $ran) { @($ran | Where-Object { $_ -match '^B\d' }).Count }
     $s.PqcFailures = @($names | Where-Object Name -match '^A\d').Count
     $s.UnknownKtyFailures = @($names | Where-Object Name -match '^B\d').Count
     $s.OtherOssified = @($names | Where-Object { $_.Result -eq 'Ossified' -and $_.Name -notmatch '^[AB]\d' }).Count
-    $s.PqcReady = $s.PqcFailures -eq 0
+
+    # Coverage of the post-quantum cases. Case names are compared case-sensitively.
+    $s.PqcExpected = if ($ExpectedPqcCase) { $ExpectedPqcCase.Count }
+    $s.PqcMissing = @()
+    $note = $null
+    if (-not $ExpectedPqcCase) { $note = 'The test suite could not be loaded to check which post-quantum cases were run.' }
+    elseif ($null -eq $ran) { $note = 'Its summary does not list the cases that were run. Pass per-case results, or a -Summary produced by this module version.' }
+    else {
+        $s.PqcMissing = @($ExpectedPqcCase | Where-Object { $ran -cnotcontains $_ })
+        if ($s.PqcMissing.Count) {
+            $howMany = if ($s.PqcMissing.Count -eq $ExpectedPqcCase.Count) { "None of the $($ExpectedPqcCase.Count) post-quantum cases were run." } else { "$($s.PqcMissing.Count) of the $($ExpectedPqcCase.Count) post-quantum cases were not run." }
+            $note = "$howMany Run the whole suite, without a case filter."
+        }
+    }
+    $s.PqcStatus = if ($s.PqcFailures) { 'NotReady' } elseif ($note) { 'NotConfirmed' } else { 'Ready' }
+    $s.PqcCoverageNote = if ($s.PqcStatus -eq 'NotConfirmed') { $note }
+    $s.PqcReady = $s.PqcStatus -eq 'Ready'
     $s.Verdict = if ($s.Unsafe) { 'UNSAFE' } elseif ($s.Ossified) { 'OSSIFIED' } else { 'COMPLIANT' }
     $s.Failures = @($names | ForEach-Object { "$($_.Result): $($_.Name)" })
     $s.Error = $null
@@ -341,7 +379,9 @@ function New-PqcVerifierError {
     param([string]$Name, [string]$Message)
     [pscustomobject][ordered]@{
         Name = $Name; Suite = $null; Total = 0; Passed = 0; Ossified = 0; Unsafe = 0; PqcTotal = $null; UnknownKtyTotal = $null
-        PqcFailures = 0; UnknownKtyFailures = 0; OtherOssified = 0; PqcReady = $false; Verdict = 'ERROR'; Failures = @(); Error = $Message
+        PqcFailures = 0; UnknownKtyFailures = 0; OtherOssified = 0
+        PqcExpected = $null; PqcMissing = @(); PqcStatus = 'NotTested'; PqcCoverageNote = $null; PqcReady = $false
+        Verdict = 'ERROR'; Failures = @(); Error = $Message
     }
 }
 
@@ -359,11 +399,24 @@ function ConvertTo-PqcApplication {
     $source = 'Register'
 
     if (-not $status -and $verifierName) {
-        $match = @($Verifiers | Where-Object { -not $_.Error -and $_.Name -like "$verifierName*" }) | Select-Object -First 1
-        if ($match) {
-            $status = if (-not $match.PqcReady) { 'Ossified' } elseif ($match.UnknownKtyFailures) { 'Partial' } elseif ($match.Unsafe) { 'Unsafe' } else { 'Compliant' }
-            $source = "Tested: $($match.Name)"
+        # An exact name wins. A shortened name is accepted only when it identifies one verifier:
+        # taking the first of several would make the rating depend on input order.
+        $tested = @($Verifiers | Where-Object { -not $_.Error })
+        $match = @($tested | Where-Object { $_.Name -eq $verifierName })
+        if (-not $match.Count) {
+            $prefix = [System.Management.Automation.WildcardPattern]::Escape($verifierName) + '*'
+            $match = @($tested | Where-Object { $_.Name -like $prefix })
         }
+        if ($match.Count -eq 1) {
+            $m = $match[0]
+            if ($m.PqcFailures) { $status = 'Ossified'; $source = "Tested: $($m.Name)" }
+            elseif (-not $m.PqcReady) { $source = "Tested: $($m.Name), but not against every post-quantum case" }   # stays unassessed
+            else {
+                $status = if ($m.UnknownKtyFailures) { 'Partial' } elseif ($m.Unsafe) { 'Unsafe' } else { 'Compliant' }
+                $source = "Tested: $($m.Name)"
+            }
+        }
+        elseif ($match.Count -gt 1) { $source = "'$verifierName' matches $($match.Count) tested verifiers; name one exactly" }
     }
     $notApplicable = $protocol -match '^(SAML|WS-?Fed|Password|Linked|None|N/?A)$'
     $readiness = if ($notApplicable) { 'NotApplicable' } else {
@@ -397,6 +450,8 @@ function ConvertTo-PqcApplication {
 
 function Compare-PqcReport {
     param($Previous, $Current)
+    # Key IDs, key types and finding keys are compared case-sensitively (-cnotcontains): JWK "kid" and
+    # "kty" values are case-sensitive, so 'AbC' replaced by 'abc' is a rotation.
     $change = { param($Impact, $Area, $Subject, $Text) [pscustomobject][ordered]@{ Impact = $Impact; Area = $Area; Subject = $Subject; Change = $Text } }
     $byName = { param($list) $h = @{}; foreach ($x in @($list)) { if ($null -ne $x) { $h[[string]$x.Name] = $x } }; $h }
 
@@ -415,25 +470,25 @@ function Compare-PqcReport {
         if ($c.Status -ne 'OK' -or $p.Status -ne 'OK') { continue }
         $pLabels = @($p.KeyTypes | ForEach-Object { $_.Label })
         $cLabels = @($c.KeyTypes | ForEach-Object { $_.Label })
-        foreach ($l in $cLabels | Where-Object { $pLabels -notcontains $_ }) {
+        foreach ($l in $cLabels | Where-Object { $pLabels -cnotcontains $_ }) {
             $pq = $l -match '^AKP|ML-DSA|SLH-DSA'
             $text = if ($pq) { "Started publishing post-quantum keys ($l). Relying parties that are not PQC-ready will now fail." } else { "Started publishing a new key type: $l." }
             & $change $(if ($pq) { 'High' } else { 'Medium' }) 'Identity provider' $n $text
         }
-        foreach ($l in $pLabels | Where-Object { $cLabels -notcontains $_ }) { & $change 'Low' 'Identity provider' $n "No longer publishes key type $l." }
+        foreach ($l in $pLabels | Where-Object { $cLabels -cnotcontains $_ }) { & $change 'Low' 'Identity provider' $n "No longer publishes key type $l." }
         $pKids = @($p.PublishedKeys | ForEach-Object { $_.Kid })
         $cKids = @($c.PublishedKeys | ForEach-Object { $_.Kid })
-        $added = @($cKids | Where-Object { $pKids -notcontains $_ }).Count
-        $removed = @($pKids | Where-Object { $cKids -notcontains $_ }).Count
+        $added = @($cKids | Where-Object { $pKids -cnotcontains $_ }).Count
+        $removed = @($pKids | Where-Object { $cKids -cnotcontains $_ }).Count
         if ($added -or $removed) { & $change 'Low' 'Identity provider' $n "Key rotation: $added key(s) added, $removed removed ($($c.KeyCount) published)." }
         $fKey = { param($f) "$($f.RuleId)|$($f.Severity)|$($f.Kid)" }
         $pF = @($p.Findings | Where-Object { $_.Severity -ne 'Info' } | ForEach-Object { & $fKey $_ })
         $cF = @($c.Findings | Where-Object { $_.Severity -ne 'Info' })
-        foreach ($f in $cF | Where-Object { $pF -notcontains (& $fKey $_) }) {
+        foreach ($f in $cF | Where-Object { $pF -cnotcontains (& $fKey $_) }) {
             & $change $(if ($f.Severity -eq 'Critical') { 'High' } else { 'Medium' }) 'Identity provider' $n "New $($f.Severity) finding $($f.RuleId): $($f.Message)"
         }
         $cFk = @($cF | ForEach-Object { & $fKey $_ })
-        $resolved = @($p.Findings | Where-Object { $_.Severity -ne 'Info' -and $cFk -notcontains (& $fKey $_) }).Count
+        $resolved = @($p.Findings | Where-Object { $_.Severity -ne 'Info' -and $cFk -cnotcontains (& $fKey $_) }).Count
         if ($resolved) { & $change 'Low' 'Identity provider' $n "$resolved finding(s) resolved." }
     }
     foreach ($n in @($prevI.PSBase.Keys) | Where-Object { -not $curI.ContainsKey($_) }) { & $change 'Low' 'Identity provider' $n 'Removed from the report.' }
@@ -445,7 +500,9 @@ function Compare-PqcReport {
         if (-not $prevV.ContainsKey($n)) { & $change 'Low' 'Verifier' $n "Added to the report (verdict $($c.Verdict))."; continue }
         $p = $prevV[$n]
         if ([bool]$p.PqcReady -ne [bool]$c.PqcReady) {
-            if ($c.PqcReady) { & $change 'Medium' 'Verifier' $n 'Now PQC-ready.' } else { & $change 'High' 'Verifier' $n 'No longer PQC-ready.' }
+            if ($c.PqcReady) { & $change 'Medium' 'Verifier' $n 'Now PQC-ready.' }
+            elseif ($c.PqcFailures) { & $change 'High' 'Verifier' $n 'No longer PQC-ready.' }
+            else { & $change 'Medium' 'Verifier' $n 'PQC readiness is no longer confirmed: not every post-quantum case was run.' }
         }
         if ($p.Verdict -ne $c.Verdict) { & $change 'Low' 'Verifier' $n "Verdict changed from $($p.Verdict) to $($c.Verdict)." }
     }
@@ -574,16 +631,19 @@ code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-b
 
     if ($Report.Verifiers.Count) {
         & $w '<h2>Token verifiers</h2>'
-        & $w '<p class="muted">Each verifier was run against the jwt-ossification-tests suite. <strong>PQC-ready</strong> means it ignores post-quantum keys instead of rejecting the whole key set (RFC 7517 section 5). Unknown key type failures mean a future key type could still break it.</p>'
+        & $w '<p class="muted">Each verifier was run against the jwt-ossification-tests suite. <strong>PQC-ready</strong> means it was run against every post-quantum case and ignored those keys instead of rejecting the whole key set (RFC 7517 section 5). <strong>Not confirmed</strong> means some post-quantum cases were not run. Unknown key type failures mean a future key type could still break it.</p>'
         & $w '<table><tr><th>Verifier</th><th>PQC-ready</th><th>Post-quantum cases</th><th>Unknown key types</th><th>Passed</th><th>Ossified</th><th>Unsafe</th></tr>'
         foreach ($v in $Report.Verifiers) {
             if ($v.Error) {
                 & $w "<tr><td><strong>$(& $e $v.Name)</strong></td><td>$(& $pill 'Not tested' 'Amber')</td><td colspan=`"5`">$(& $e $v.Error)</td></tr>"
                 continue
             }
-            $ready = if ($v.PqcReady) { & $pill 'Yes' 'Green' } else { & $pill 'No' 'Red' }
+            $ready = if ($v.PqcReady) { & $pill 'Yes' 'Green' } elseif ($v.PqcFailures) { & $pill 'No' 'Red' } else { & $pill 'Not confirmed' 'Amber' }
+            $pqCases = if ($null -eq $v.PqcTotal) { if ($v.PqcFailures) { "$($v.PqcFailures) failed" } else { 'Cases run not recorded' } }
+            elseif ($v.PqcExpected) { "$($v.PqcTotal - $v.PqcFailures) / $($v.PqcExpected) passed" + $(if (@($v.PqcMissing).Count) { ", $(@($v.PqcMissing).Count) not run" }) }
+            else { "$($v.PqcTotal - $v.PqcFailures) / $($v.PqcTotal) run passed" }
             $frac = { param($fail, $total) if ($null -ne $total -and $total -gt 0) { "$($total - $fail) / $total passed" } elseif ($fail) { "$fail failed" } else { 'All passed' } }
-            & $w "<tr><td><strong>$(& $e $v.Name)</strong></td><td>$ready</td><td>$(& $e (& $frac $v.PqcFailures $v.PqcTotal))</td><td>$(& $e (& $frac $v.UnknownKtyFailures $v.UnknownKtyTotal))</td><td>$($v.Passed) / $($v.Total)</td><td>$($v.Ossified)</td><td>$($v.Unsafe)</td></tr>"
+            & $w "<tr><td><strong>$(& $e $v.Name)</strong></td><td>$ready</td><td>$(& $e $pqCases)</td><td>$(& $e (& $frac $v.UnknownKtyFailures $v.UnknownKtyTotal))</td><td>$($v.Passed) / $($v.Total)</td><td>$($v.Ossified)</td><td>$($v.Unsafe)</td></tr>"
         }
         & $w '</table>'
         foreach ($v in $Report.Verifiers | Where-Object { $_.Failures.Count }) {

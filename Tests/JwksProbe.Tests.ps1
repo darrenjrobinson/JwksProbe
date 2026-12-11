@@ -137,6 +137,10 @@ Describe 'Test-JwksOssification' -Tag 'Network' {
         $s.Verdict | Should -Be 'COMPLIANT'
     }
     It 'classifies deviations from a scriptblock verifier' {
+        $s = Get-JwksTestCase -Name 'B*' | Test-JwksOssification -Verifier Reference -Summary
+        @($s.Cases | Where-Object { $_ -notlike 'B*' }) | Should -HaveCount 0      # a summary records the cases it ran
+        $s.Cases.Count | Should -Be $s.Total
+        @(& (Get-Module JwksProbe) { Get-PqcExpectedCase }).Count | Should -BeGreaterThan 5
         $r = Get-JwksTestCase -Name '00-baseline', 'M01*' | Test-JwksOssification -ScriptBlock { $true }
         ($r | Where-Object Name -eq '00-baseline').Result | Should -Be 'Pass'
         ($r | Where-Object Name -like 'M01*').Result | Should -Be 'Unsafe'
@@ -304,6 +308,8 @@ Describe 'New-JwksPqcReport' {
             @{ Name = 'Saml <b>app</b>'; Protocol = 'SAML' }
             [pscustomobject]@{ Name = 'Unassessed'; Protocol = 'OIDC' }
         )
+        # The suite's post-quantum cases, without downloading it: the fixtures above cover A01-x and A02-x.
+        Mock -ModuleName JwksProbe Get-PqcExpectedCase { 'A01-x', 'A02-x' }
     }
     AfterAll { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 
@@ -348,11 +354,73 @@ Describe 'New-JwksPqcReport' {
         $r.Status | Should -Be 'Amber'
     }
     It 'accepts Test-JwksOssification -Summary objects' {
-        $sum = [pscustomobject]@{ PSTypeName = 'JwksProbe.OssificationSummary'; Verifier = 'node jose'; Total = 60; Passed = 59; Ossified = 1; Unsafe = 0; Verdict = 'OSSIFIED'; Failures = @('Ossified: B04-x') }
+        $sum = [pscustomobject]@{ PSTypeName = 'JwksProbe.OssificationSummary'; Verifier = 'node jose'; Total = 4; Passed = 3; Ossified = 1; Unsafe = 0; Verdict = 'OSSIFIED'; Failures = @('Ossified: B04-x'); Cases = @('A01-x', 'A02-x', 'B04-x', 'C01-x') }
         $r = New-JwksPqcReport -OssificationResult $sum -OutputPath (Join-Path $dir 'run5') -NoCompare
         $r.Verifiers[0].PqcReady | Should -BeTrue      # B04 is an unknown key type, not a post-quantum case
         $r.Verifiers[0].UnknownKtyFailures | Should -Be 1
         $r.Status | Should -Be 'Amber'
+    }
+    It 'does not call a verifier PQC-ready unless every post-quantum case was run' {
+        $bOnly = @('B01-x', 'B02-x') | ForEach-Object { New-CaseResult 'FilteredLib' $_ 'Pass' }
+        $partial = @('A01-x', 'B01-x') | ForEach-Object { New-CaseResult 'PartialLib' $_ 'Pass' }
+        $oldSummary = [pscustomobject]@{ PSTypeName = 'JwksProbe.OssificationSummary'; Verifier = 'OldSummary'; Total = 60; Passed = 60; Ossified = 0; Unsafe = 0; Verdict = 'COMPLIANT'; Failures = @() }
+        $failing = [pscustomobject]@{ PSTypeName = 'JwksProbe.OssificationSummary'; Verifier = 'FailingSummary'; Total = 60; Passed = 59; Ossified = 1; Unsafe = 0; Verdict = 'OSSIFIED'; Failures = @('Ossified: A02-x') }
+        $register = 'FilteredLib', 'PartialLib', 'OldSummary', 'FailingSummary' | ForEach-Object { [pscustomobject]@{ Name = "App on $_"; Protocol = 'OIDC'; Verifier = $_ } }
+        $r = New-JwksPqcReport -OssificationResult ($bOnly + $partial + $oldSummary) -ApplicationRegister ($register | Select-Object -First 3) -OutputPath (Join-Path $dir 'run8') -NoCompare
+        $r.Status | Should -Be 'Amber'                     # no confirmed blocker, so not Red
+        $r.Metrics.VerifiersPqcReady | Should -Be 0
+        $r.Verifiers.PqcStatus | Sort-Object -Unique | Should -Be 'NotConfirmed'
+        ($r.Verifiers | Where-Object Name -eq 'PartialLib').PqcMissing | Should -Be 'A02-x'
+        $r.Applications.Readiness | Sort-Object -Unique | Should -Be 'Unknown'
+        (Get-Content -LiteralPath $r.HtmlPath -Raw) | Should -Match 'Not confirmed'
+
+        # A failed post-quantum case is a confirmed blocker whatever the coverage.
+        $r2 = New-JwksPqcReport -OssificationResult $failing -ApplicationRegister ($register | Select-Object -Last 1) -OutputPath (Join-Path $dir 'run9') -NoCompare
+        $r2.Status | Should -Be 'Red'
+        $r2.Verifiers[0].PqcStatus | Should -Be 'NotReady'
+        $r2.Applications[0].Readiness | Should -Be 'AtRisk'
+    }
+    It 'links an application to a verifier by exact name, or by a prefix that matches only one' {
+        $good2 = @('A01-x', 'A02-x') | ForEach-Object { New-CaseResult 'GoodLib 2.0' $_ 'Ossified' }
+        $register = @(
+            [pscustomobject]@{ Name = 'Ambiguous'; Protocol = 'OIDC'; Verifier = 'GoodLib' }
+            [pscustomobject]@{ Name = 'Exact v1'; Protocol = 'OIDC'; Verifier = 'GoodLib 1.0' }
+            [pscustomobject]@{ Name = 'Exact v2'; Protocol = 'OIDC'; Verifier = 'GoodLib 2.0' }
+            [pscustomobject]@{ Name = 'Unique prefix'; Protocol = 'OIDC'; Verifier = 'BadLib' }
+        )
+        foreach ($results in @(($ready + $good2 + $ossified), ($good2 + $ready + $ossified))) {   # either input order
+            $r = New-JwksPqcReport -OssificationResult $results -ApplicationRegister $register -OutputPath (Join-Path $dir 'run10') -NoCompare
+            $ambiguous = $r.Applications | Where-Object Name -eq 'Ambiguous'
+            $ambiguous.Readiness | Should -Be 'Unknown'
+            $ambiguous.StatusSource | Should -Match 'matches 2 tested verifiers'
+            ($r.Applications | Where-Object Name -eq 'Exact v1').Readiness | Should -Be 'Ready'
+            ($r.Applications | Where-Object Name -eq 'Exact v2').Readiness | Should -Be 'AtRisk'
+            ($r.Applications | Where-Object Name -eq 'Unique prefix').Readiness | Should -Be 'AtRisk'
+        }
+    }
+    It 'reports a key whose kid changes only in case as a rotation' {
+        $out = Join-Path $dir 'run11'
+        $live = Join-Path $dir 'kid-case.jwks'
+        @{ keys = @((New-TestJwk -Kid 'AbC').Jwk) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $live
+        $null = New-JwksPqcReport -Path $live -OutputPath $out
+        Start-Sleep -Milliseconds 1100   # distinct timestamped file name
+        @{ keys = @((New-TestJwk -Kid 'abc').Jwk) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $live
+        $r = New-JwksPqcReport -Path $live -OutputPath $out
+        @($r.Changes | Where-Object Change -like 'Key rotation: 1 key(s) added, 1 removed*') | Should -HaveCount 1
+    }
+    It 'resolves a relative -OutputPath against the PowerShell location, not the process directory' {
+        $work = Join-Path $dir 'work'; $elsewhere = Join-Path $dir 'elsewhere'
+        $null = New-Item -ItemType Directory -Path $work, $elsewhere
+        $processDir = [Environment]::CurrentDirectory
+        Push-Location -LiteralPath $work
+        try {
+            [Environment]::CurrentDirectory = $elsewhere
+            $r = New-JwksPqcReport -Path $classic -OutputPath ./pqc-reports -NoCompare
+        }
+        finally { [Environment]::CurrentDirectory = $processDir; Pop-Location }
+        Split-Path -Parent $r.JsonPath | Should -Be (Join-Path (Resolve-Path -LiteralPath $work).ProviderPath 'pqc-reports')
+        $r.HtmlPath | Should -Exist
+        Test-Path -LiteralPath (Join-Path $elsewhere 'pqc-reports') | Should -BeFalse
     }
     It 'writes nothing with -WhatIf' {
         $out = Join-Path $dir 'run6'

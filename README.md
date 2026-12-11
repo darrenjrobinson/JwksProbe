@@ -102,7 +102,7 @@ What JwksProbe gives an Entra admin or app owner:
 `New-JwksPqcReport` turns the checks above into one report you can run on a schedule and send upwards. Each run:
 
 1. **Fetches and lints each identity provider's key set once:** Entra tenants, other OIDC issuers, app-specific JWKS URIs and files. It records whether post-quantum keys are published yet.
-2. **Tests verifiers.** It runs built-in verifiers (`-Verifier`) and summarises results you pass in from `Test-JwksOssification -ScriptBlock` / `-Command` (`-OssificationResult`). A verifier is **PQC-ready** when it passes every post-quantum (A*) case. Failures on other unknown key types (B*) are reported separately as Amber.
+2. **Tests verifiers.** It runs built-in verifiers (`-Verifier`) and summarises results you pass in from `Test-JwksOssification -ScriptBlock` / `-Command` (`-OssificationResult`). A verifier is **PQC-ready** when it was run against every post-quantum (A*) case and passed them all. A run that skipped some of them, such as a filtered case list, is reported as **not confirmed** (Amber) and its applications stay unassessed. Failures on other unknown key types (B*) are reported separately as Amber.
 3. **Rates each application** in your register as Ready, At risk, Not assessed, Review or Not applicable.
 4. **Compares with last week's JSON** and lists what changed. The headline change is the day a provider starts publishing ML-DSA keys.
 5. **Sets an overall status:**
@@ -145,7 +145,7 @@ The application register is a CSV you maintain (see [Examples/application-regist
 | --- | --- |
 | `Name`, `Vendor`, `Owner` | Who to ask. |
 | `Protocol` | `OIDC`, `OAuth`, `SAML`, `WSFed`, `Password`, `Linked` or `None`. SAML, WS-Fed, password and linked apps don't use the JWKS and are rated Not applicable. Blank counts as in scope. |
-| `Verifier` | A verifier tested in the same run (e.g. `Microsoft.IdentityModel`). The app inherits that week's result, so your .NET apps are re-checked every run. |
+| `Verifier` | A verifier tested in the same run: its exact name, or the start of the name (e.g. `Microsoft.IdentityModel`) when that matches one verifier only. The app inherits that week's result, so your .NET apps are re-checked every run. |
 | `VerifierStatus` | `Compliant`, `Ossified`, `Partial` (survives post-quantum keys, fails other unknown types), `Unsafe` or `Unknown`: the vendor's answer or your own `Test-JwksOssification` verdict. |
 | `LastReviewed`, `Notes` | Assessments older than `-ReviewMaxAgeDays` (180) are flagged. |
 
