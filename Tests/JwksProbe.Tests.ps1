@@ -91,6 +91,21 @@ Describe 'Test-JwksPublisher' {
         $f | Should -HaveCount 2
         $f.Severity | Sort-Object -Unique | Should -Be 'Info'
     }
+    It 'accepts registered HPKE algorithms on the key type their KEM uses (JWKS006)' {
+        $c = 'A' * 43
+        $ec = [ordered]@{ kty = 'EC'; kid = 'enc-ec'; use = 'enc'; alg = 'HPKE-0'; crv = 'P-256'; x = $c; y = $c }
+        $ecKe = [ordered]@{ kty = 'EC'; kid = 'enc-ec-ke'; use = 'enc'; alg = 'HPKE-7-KE'; crv = 'P-256'; x = $c; y = $c }
+        $okp = [ordered]@{ kty = 'OKP'; kid = 'enc-okp'; use = 'enc'; alg = 'HPKE-4'; crv = 'X25519'; x = $c }
+        $ok = @(Test-JwksPublisher -Json (@{ keys = @($ec, $ecKe, $okp) } | ConvertTo-Json -Depth 5))
+        $ok.RuleId | Should -Not -Contain 'JWKS006'
+
+        # X25519 HPKE on an EC key, P-256 HPKE on an OKP key, and a suite the registry does not define.
+        $wrongEc = [ordered]@{ kty = 'EC'; kid = 'w1'; use = 'enc'; alg = 'HPKE-3'; crv = 'P-256'; x = $c; y = $c }
+        $wrongOkp = [ordered]@{ kty = 'OKP'; kid = 'w2'; use = 'enc'; alg = 'HPKE-0'; crv = 'X25519'; x = $c }
+        $unknown = [ordered]@{ kty = 'OKP'; kid = 'w3'; use = 'enc'; alg = 'HPKE-4-KE'; crv = 'X25519'; x = $c }
+        $bad = @(Test-JwksPublisher -Json (@{ keys = @($wrongEc, $wrongOkp, $unknown) } | ConvertTo-Json -Depth 5) | Where-Object RuleId -eq 'JWKS006')
+        $bad.Kid | Sort-Object | Should -Be 'w1', 'w2', 'w3'
+    }
     It 'flags duplicate kids and use+key_ops together' {
         $a = (New-TestJwk -Kid 'dup').Jwk; $b = (New-TestJwk -Kid 'dup').Jwk; $b.key_ops = @('verify')
         $ids = (Test-JwksPublisher -Json (@{ keys = @($a, $b) } | ConvertTo-Json -Depth 5)).RuleId
