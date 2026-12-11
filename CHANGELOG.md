@@ -11,6 +11,7 @@
 - A `jwks_uri` on a different host from the issuer is reported as a JWKS016 Info finding instead of a warning on every run (Google's issuer always triggered it).
 - Redirects are surfaced: `FinalUri` is recorded, JWKS015 checks the URI the keys were actually served from, and a redirect is a JWKS016 Info finding.
 - nuget.org calls in `Install-JwksProbeDependency` have timeouts.
+- `Test-JwksPublisher` accepts the HPKE algorithms now in the IANA JOSE registry (`HPKE-0` to `HPKE-7` and the `-KE` variants) on EC and OKP keys. They were reported as a JWKS006 Error.
 
 ## 0.1.0 - 2026-12-07
 
