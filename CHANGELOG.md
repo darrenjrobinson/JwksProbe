@@ -4,6 +4,9 @@
 
 - `New-JwksPqcReport`: weekly post-quantum readiness report (HTML for management, JSON for week-over-week comparison) covering identity provider key sets, verifier PQC readiness and an application register. Example register in `Examples/application-register.csv`.
 - `Test-JwksOssification -Summary` output has a `Cases` property listing every case that was run.
+- `Test-JwksPublisher` reports an `alg` it does not know on an `AKP` key as a JWKS013 Info finding instead of a JWKS006 Error: `AKP` is the key type new post-quantum algorithms (SLH-DSA, FN-DSA) will use. `ML-DSA-65-Ed25519` and `ML-DSA-87-Ed448` are no longer listed, following the composite signatures draft.
+- Wording: RFC 7517 section 5 says relying parties *should* ignore key types they do not understand. The report and the `Test-JwksPublisher` help said they must.
+- README cites the OpenID Foundation's Post-Quantum OpenID Connect guidance and current library fixes.
 - JWKS and OIDC discovery fetches now have a 30 s timeout (headers and body) and a 1 MB response limit, enforced while streaming: an oversized Content-Length is refused up front and chunked bodies are aborted as soon as they pass the limit.
 - Response bodies are always decoded to text before parsing, so discovery documents and JWKS served as `application/octet-stream` (or with a BOM) resolve correctly.
 - Discovery `jwks_uri` must be an absolute http(s) URI; a host differing from the issuer's warns.

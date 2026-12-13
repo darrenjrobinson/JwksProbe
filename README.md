@@ -30,6 +30,12 @@ Microsoft is explicit that this key set will change. From [Signing key rollover 
 
 Post-quantum cryptography (PQC) is that kind of change. When a new key type appears in the Entra JWKS, an RFC-compliant app skips it and carries on. An ossified app throws on the unfamiliar key, rejects the *whole* set, and can no longer validate any token, including tokens signed with the RSA keys it used yesterday. With a multi-tenant SaaS app, every customer tenant fails at once. Microsoft's own [PQC readiness guidance](https://learn.microsoft.com/security/saf/foundations/post-quantum-cryptography-readiness) tells organisations to prioritise identity and control planes and to track vendor timelines. Your Enterprise App inventory sits right in that blast radius.
 
+This is not hypothetical. The OpenID Foundation's [Post-Quantum OpenID Connect](https://openid.net/post-quantum-openid-connect/) guidance describes the same failure in JWT libraries that meet an `AKP` key:
+
+> The bug is that the library throws an error and fails the entire JWKS.
+
+Libraries are being fixed for it now. As of 14 December 2026, the Google Cloud PHP client has merged a fix ([googleapis/google-cloud-php#9916](https://github.com/googleapis/google-cloud-php/pull/9916)), and fixes are open for [cisco/node-jose](https://github.com/cisco/node-jose/pull/446) and the Rust [biscuit](https://github.com/lawliet89/biscuit/pull/332) library. The OpenID working group tracks the wider transition in [openid/connect#2153](https://github.com/openid/connect/issues/2153). An app in your tenant may be running a version from before its library's fix.
+
 What JwksProbe gives an Entra admin or app owner:
 
 - **What Entra publishes today.** `Test-JwksPublisher -TenantId` and `Get-JwksKey -TenantId` show the keys, key types, certificate expiry and extension members of your tenant's JWKS (Global, USGov and China clouds).
@@ -41,7 +47,7 @@ What JwksProbe gives an Entra admin or app owner:
 | --- | --- | --- |
 | OIDC / OAuth 2.0 SSO (gallery or non-gallery), app registrations, APIs | **Yes** | In scope. Test the verifier or ask the vendor (below). |
 | Apps with custom signing keys (claims mapping) | **Yes**, an app-specific JWKS: `…/discovery/v2.0/keys?appid={appId}` | In scope. Lint that JWKS with `Test-JwksPublisher -Uri '…?appid=…'`. |
-| SAML / WS-Fed SSO | No. The app trusts the signing certificate from federation metadata. | Out of scope for JWKS ossification. Its PQC path (certificate algorithm) is separate. |
+| SAML / WS-Fed SSO | No. The app trusts the signing certificate from federation metadata. | Out of scope for JWKS ossification. Its PQC path (certificate and XML signature algorithms) is separate; [rfc9231bis-test-vectors](https://github.com/OR13/rfc9231bis-test-vectors) tracks post-quantum XML signature interoperability across SAML stacks. |
 | Password-based or linked SSO, provisioning-only | No | Not affected. |
 
 ## Reviewing an Enterprise App integration
@@ -66,6 +72,7 @@ What JwksProbe gives an Entra admin or app owner:
    - Which JWT library and version validates Entra tokens?
    - Does it skip JWKs with an unknown `kty` such as `AKP` (RFC 7517 section 5), or reject the set?
    - Have you run [jwt-ossification-tests](https://github.com/cjpatton/jwt-ossification-tests) or `Test-JwksOssification -Command` against it? Can you share the summary?
+   - Has it been through the OpenID conformance suite's relying-party tests, which now publish unusable keys in the issuer's JWKS?
    - Do you pin keys or thumbprints instead of reading `jwks_uri` (see [MSIdentityTools](https://www.powershellgallery.com/packages/MSIdentityTools) `Update-MsIdApplicationSigningKeyThumbprint`)?
 5. **Record the result.** An `OSSIFIED` verdict on the post-quantum or unknown-key-type cases means the app breaks when Entra publishes an ML-DSA key. Track it as a PQC migration dependency with an owner and a date.
 
@@ -192,7 +199,7 @@ Entra already publishes two non-registered members (`issuer`, `cloud_instance_na
 | JWKS010 | Error | x5c leaf certificate doesn't match the key, or `x5t`/`x5t#S256` mismatch |
 | JWKS011 | Warning | x5c leaf certificate expired or not yet valid |
 | JWKS012 | Info | Extension (non-registered) members on the set or a key |
-| JWKS013 | Info | Post-quantum (AKP), OKP, uncommon curve, or unknown key types: ossification risk |
+| JWKS013 | Info | Post-quantum (AKP), OKP, uncommon curve, or unknown key types: ossification risk. Also an AKP `alg` that isn't registered yet |
 | JWKS014 | Warning | `kty` with the wrong case (case-sensitive, so it's an unknown type) |
 | JWKS015 | Error | JWKS fetched over plain HTTP |
 | JWKS016 | Info | Unexpected Content-Type, no Cache-Control, a redirected `jwks_uri`, or a `jwks_uri` on a different host from the issuer |

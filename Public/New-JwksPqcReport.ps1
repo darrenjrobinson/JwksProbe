@@ -668,7 +668,7 @@ code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-b
 
     & $w @"
 <h2>About this report</h2>
-<p>Post-quantum signature keys (ML-DSA, JOSE key type <code>AKP</code>, RFC 9964) will be added to the key sets that identity providers already publish. RFC 7517 section 5 requires relying parties to ignore keys they do not understand. A relying party that instead rejects the whole key set is <strong>ossified</strong>: when its identity provider publishes a post-quantum key, every sign-in fails, even though tokens are still signed with the same classical keys.</p>
+<p>Post-quantum signature keys (ML-DSA, JOSE key type <code>AKP</code>, RFC 9964) will be added to the key sets that identity providers already publish. RFC 7517 section 5 says relying parties should ignore keys of a type they do not understand. A relying party that instead rejects the whole key set is <strong>ossified</strong>: when its identity provider publishes a post-quantum key, every sign-in fails, even though tokens are still signed with the same classical keys.</p>
 <ul>
 <li><strong>Ossified</strong>: the verifier rejected a token it should have accepted.</li>
 <li><strong>Unsafe</strong>: the verifier accepted a token an RFC-compliant verifier rejects. These are often policy laxity rather than forgery; review each case.</li>

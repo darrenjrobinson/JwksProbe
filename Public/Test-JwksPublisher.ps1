@@ -18,13 +18,15 @@ function Test-JwksPublisher {
           JWKS010 Error     x5c leaf certificate does not match the key, or x5t / x5t#S256 mismatch
           JWKS011 Warning   x5c leaf certificate expired or not yet valid
           JWKS012 Info      Extension (non-registered) members present
-          JWKS013 Info      Key types relying parties may not understand (AKP, OKP, unknown)
+          JWKS013 Info      Key types relying parties may not understand (AKP, OKP, unknown), and
+                            AKP algorithms that are not registered yet
           JWKS014 Warning   kty uses wrong case
           JWKS015 Error     JWKS fetched over plain HTTP
           JWKS016 Info      Unexpected Content-Type, no Cache-Control, redirect, or jwks_uri on another host
 
-        Info findings JWKS012/013 are not errors: RFC 7517 says relying parties must ignore them.
-        They mark exactly where a non-compliant relying party would break; pair them with
+        Info findings JWKS012/013 are not errors: RFC 7517 says relying parties must ignore members
+        they do not understand (section 4) and should ignore key types they do not understand
+        (section 5). They mark exactly where a relying party that does neither would break; pair them with
         Test-JwksOssification to find out whether yours does.
     .PARAMETER MinimumSeverity
         Drop findings below this severity.
@@ -134,7 +136,12 @@ function Get-JwksLintFinding {
             if ($kty -ceq 'RSA' -and $info.KeySize -and $info.KeySize -lt 2048) { & $add 'JWKS005' 'Error' $id "RSA modulus is $($info.KeySize) bits; at least 2048 required." 'RFC 7518 section 3.3' }
 
             if ($info.Alg -and $info.Alg -ne '<invalid>' -and $script:AlgByKty.ContainsKey($kty) -and $script:KnownKty -ccontains $kty) {
-                if ($script:AlgByKty[$kty] -cnotcontains $info.Alg) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' is not valid for kty '$kty'." 'RFC 7518 section 3.1' }
+                if ($script:AlgByKty[$kty] -cnotcontains $info.Alg) {
+                    # AKP exists to take new algorithms (SLH-DSA and FN-DSA are still drafts), so an alg this
+                    # version does not know is expected there, not a publisher mistake.
+                    if ($kty -ceq 'AKP') { & $add 'JWKS013' 'Info' $id "alg '$($info.Alg)' is not an AKP algorithm this version knows. Only ML-DSA-44, ML-DSA-65 and ML-DSA-87 are registered so far; it may come from a draft." 'RFC 9964' }
+                    else { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' is not valid for kty '$kty'." 'RFC 7518 section 3.1' }
+                }
                 elseif ($kty -ceq 'EC' -and $script:EcCurveForAlg.ContainsKey($info.Alg) -and $info.Crv -cne $script:EcCurveForAlg[$info.Alg]) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' requires crv '$($script:EcCurveForAlg[$info.Alg])', key declares '$($info.Crv)'." 'RFC 7518 section 3.4' }
             }
 

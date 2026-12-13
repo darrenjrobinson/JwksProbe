@@ -106,6 +106,15 @@ Describe 'Test-JwksPublisher' {
         $bad = @(Test-JwksPublisher -Json (@{ keys = @($wrongEc, $wrongOkp, $unknown) } | ConvertTo-Json -Depth 5) | Where-Object RuleId -eq 'JWKS006')
         $bad.Kid | Sort-Object | Should -Be 'w1', 'w2', 'w3'
     }
+    It 'reports an unfamiliar alg on an AKP key as Info, not as an alg/kty error' {
+        $slh = [ordered]@{ kty = 'AKP'; kid = 'slh'; alg = 'SLH-DSA-SHA2-128s'; use = 'sig'; pub = 'AAAA' }
+        $dropped = [ordered]@{ kty = 'AKP'; kid = 'old'; alg = 'ML-DSA-87-Ed448'; use = 'sig'; pub = 'AAAA' }   # removed from the composite draft
+        $known = [ordered]@{ kty = 'AKP'; kid = 'ml'; alg = 'ML-DSA-65'; use = 'sig'; pub = 'AAAA' }
+        $f = @(Test-JwksPublisher -Json (@{ keys = @($slh, $dropped, $known) } | ConvertTo-Json -Depth 5))
+        $f.RuleId | Should -Not -Contain 'JWKS006'
+        $f.Severity | Sort-Object -Unique | Should -Be 'Info'
+        @($f | Where-Object { $_.RuleId -eq 'JWKS013' -and $_.Message -like '*is not an AKP algorithm this version knows*' }).Kid | Sort-Object | Should -Be 'old', 'slh'
+    }
     It 'flags duplicate kids and use+key_ops together' {
         $a = (New-TestJwk -Kid 'dup').Jwk; $b = (New-TestJwk -Kid 'dup').Jwk; $b.key_ops = @('verify')
         $ids = (Test-JwksPublisher -Json (@{ keys = @($a, $b) } | ConvertTo-Json -Depth 5)).RuleId
