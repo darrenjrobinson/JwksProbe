@@ -34,7 +34,7 @@ This is not hypothetical. The OpenID Foundation's [Post-Quantum OpenID Connect](
 
 > The bug is that the library throws an error and fails the entire JWKS.
 
-Libraries are being fixed for it now. As of 14 December 2026, the Google Cloud PHP client has merged a fix ([googleapis/google-cloud-php#9916](https://github.com/googleapis/google-cloud-php/pull/9916)), and fixes are open for [cisco/node-jose](https://github.com/cisco/node-jose/pull/446) and the Rust [biscuit](https://github.com/lawliet89/biscuit/pull/332) library. The OpenID working group tracks the wider transition in [openid/connect#2153](https://github.com/openid/connect/issues/2153). An app in your tenant may be running a version from before its library's fix.
+Libraries are being fixed for it now. As of 15 December 2026, [firebase/php-jwt](https://github.com/googleapis/php-jwt), one of the most widely used PHP JWT libraries, has merged a fix ([googleapis/google-cloud-php#9916](https://github.com/googleapis/google-cloud-php/pull/9916), the repository its source now lives in), and fixes are open for [cisco/node-jose](https://github.com/cisco/node-jose/pull/446) and the Rust [biscuit](https://github.com/lawliet89/biscuit/pull/332) library. The OpenID working group tracks the wider transition in [openid/connect#2153](https://github.com/openid/connect/issues/2153). An app in your tenant may be running a version from before its library's fix.
 
 What JwksProbe gives an Entra admin or app owner:
 
@@ -214,7 +214,17 @@ Planned cmdlets to make Entra discovery seamless:
 | `-AppId` on `Get-JwksKey` / `Test-JwksPublisher -TenantId` | Resolve the app-specific JWKS (`?appid=`) for apps with custom signing keys without building the URL by hand. |
 | `Get-JwksEntraFederatedIssuer` | List the external issuers Entra itself trusts: federated identity credentials (GitHub Actions, AKS, AWS, GCP) and External ID OIDC identity providers. Pipe the results straight into `Test-JwksPublisher -Issuer`. |
 | `Export-JwksSnapshot` / `Compare-JwksSnapshot` | Baseline a JWKS and diff it on a schedule: new key types, new members, `kid` changes, certificate expiry. This is a canary for the day Entra publishes its first `AKP` key. |
+| `New-JwksPqcReport`: discovery signals | Flag when a provider's discovery document advertises a post-quantum signing algorithm (`id_token_signing_alg_values_supported`) or a second key set, before any post-quantum key appears at `jwks_uri`. |
 | `Start-JwksMockIssuer` | A local OIDC issuer that serves a JWKS containing an ML-DSA key and signs test tokens. Point a staging deployment of an app at it to test the whole flow. |
+
+### Standards to watch
+
+Where providers publish post-quantum keys is not settled. Two early, individual proposals in the OpenID working group would change it:
+
+- [OSKAN](https://dickhardt.github.io/oskan/main.html) (draft 00, December 2026) puts keys for new algorithms in a second key set at a new discovery field (`keys_uri`, a placeholder name) and leaves `jwks_uri` unchanged for existing clients.
+- [draft-demedeiros-oidc-crypto-agility](https://datatracker.ietf.org/doc/draft-demedeiros-oidc-crypto-agility/) adds an algorithm parameter to the `jwks_uri` request, so the key set returned depends on what the client asks for.
+
+JwksProbe reads `jwks_uri` only. If a provider you depend on adopts a second key set, point `Test-JwksPublisher -Uri` and `New-JwksPqcReport -Uri` at it. Both accept any JWKS URL.
 
 ## About the test suite
 
