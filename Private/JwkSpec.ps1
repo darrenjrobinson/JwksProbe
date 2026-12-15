@@ -13,6 +13,10 @@ $script:PrivateJwkMembers = @('d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k', 'priv
 
 $script:KnownKty = @('RSA', 'EC', 'OKP', 'oct', 'AKP')
 
+# OpenID provider metadata member that locates a second key set for new algorithms (OSKAN draft 00,
+# section 3.1). The draft calls the name a placeholder, so it is defined once here.
+$script:SecondKeySetMember = 'keys_uri'
+
 $script:RequiredJwkMembers = @{
     RSA = @('n', 'e')
     EC  = @('crv', 'x', 'y')

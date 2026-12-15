@@ -23,6 +23,7 @@ function Test-JwksPublisher {
           JWKS014 Warning   kty uses wrong case
           JWKS015 Error     JWKS fetched over plain HTTP
           JWKS016 Info      Unexpected Content-Type, no Cache-Control, redirect, or jwks_uri on another host
+          JWKS017 Info      Discovery document advertises a second key set (keys_uri) that was not checked
 
         Info findings JWKS012/013 are not errors: RFC 7517 says relying parties must ignore members
         they do not understand (section 4) and should ignore key types they do not understand
@@ -80,6 +81,9 @@ function Get-JwksLintFinding {
         $ct = ($src.ContentType -split ';')[0].Trim()
         if ($ct -notin 'application/json', 'application/jwk-set+json') { & $add 'JWKS016' 'Info' $null "Content-Type is '$($src.ContentType)'; expected application/json or application/jwk-set+json." 'RFC 7517 section 8.5.1' }
         if (-not $src.CacheControl) { & $add 'JWKS016' 'Info' $null 'No Cache-Control header; relying parties cannot tell how long to cache keys, which affects rotation.' 'OpenID Connect Core section 10.1.1' }
+    }
+    if ($src.KeysUri) {
+        & $add 'JWKS017' 'Info' $null "Discovery document advertises a second key set: $($script:SecondKeySetMember) '$($src.KeysUri)'. It was not checked. Keys for new algorithms, including post-quantum keys, may be published there and not at jwks_uri; check it with -Uri." 'OpenID OSKAN draft 00 section 3.1'
     }
 
     $root = $null

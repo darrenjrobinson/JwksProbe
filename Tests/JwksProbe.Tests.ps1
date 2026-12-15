@@ -222,6 +222,15 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                             $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/other`",`"jwks_uri`":`"$($base.Replace('127.0.0.1','localhost'))/keys`"}")
                             $res.ContentType = 'application/json'; $res.OutputStream.Write($b, 0, $b.Length)
                         }
+                        '/oskan/.well-known/openid-configuration' {
+                            # Advertises a second key set (OSKAN draft keys_uri); '/keys' also serves it.
+                            $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/oskan`",`"jwks_uri`":`"$base/keys`",`"keys_uri`":`"$base/keys?set=2`"}")
+                            $res.ContentType = 'application/json'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/oskan-bad/.well-known/openid-configuration' {
+                            $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/oskan-bad`",`"jwks_uri`":`"$base/keys`",`"keys_uri`":{`"not`":`"a string`"}}")
+                            $res.ContentType = 'application/json'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
                         '/keys' {
                             $b = [Text.Encoding]::UTF8.GetBytes($jwks)
                             $res.ContentType = 'application/octet-stream'; $res.OutputStream.Write($b, 0, $b.Length)
@@ -304,6 +313,30 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
         $f = @(Test-JwksPublisher -Issuer "$base/other" -WarningVariable w)
         $w | Should -BeNullOrEmpty
         @($f | Where-Object { $_.RuleId -eq 'JWKS016' -and $_.Message -like '*differs from the issuer host*' }) | Should -HaveCount 1
+    }
+    It 'reports a second key set advertised in discovery (keys_uri) as JWKS017' {
+        $f = @(Test-JwksPublisher -Issuer "$base/oskan" | Where-Object RuleId -eq 'JWKS017')
+        $f | Should -HaveCount 1
+        $f[0].Severity | Should -Be 'Info'
+        $f[0].Message | Should -BeLike "*$base/keys?set=2*"
+        (Test-JwksPublisher -Issuer "$base/idp").RuleId | Should -Not -Contain 'JWKS017'          # no keys_uri
+        (Test-JwksPublisher -Issuer "$base/oskan-bad").RuleId | Should -Not -Contain 'JWKS017'    # keys_uri is not a string
+        (Test-JwksPublisher -Uri "$base/keys").RuleId | Should -Not -Contain 'JWKS017'            # no discovery document
+    }
+    It 'flags an unassessed second key set in the PQC report until it is given with -Uri' {
+        $out = Join-Path ([IO.Path]::GetTempPath()) "jwksprobe-keysuri-$([guid]::NewGuid().ToString('N'))"
+        try {
+            $r = New-JwksPqcReport -Issuer "$base/oskan" -OutputPath $out -NoCompare
+            $r.IdentityProviders[0].KeysUri | Should -Be "$base/keys?set=2"
+            $r.IdentityProviders[0].KeysUriAssessed | Should -BeFalse
+            @($r.Reasons | Where-Object { $_.Level -eq 'Amber' -and $_.Text -like '*second key set (keys_uri) that this report did not assess*' }) | Should -HaveCount 1
+            (Get-Content -LiteralPath $r.HtmlPath -Raw) | Should -Match 'Second key set \(keys_uri\)'
+
+            $r2 = New-JwksPqcReport -Issuer "$base/oskan" -Uri "$base/keys?set=2" -OutputPath $out -NoCompare
+            ($r2.IdentityProviders | Where-Object Kind -eq 'Issuer').KeysUriAssessed | Should -BeTrue
+            @($r2.Reasons | Where-Object Text -like '*did not assess*') | Should -HaveCount 0
+        }
+        finally { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue }
     }
     It 'decodes binary content and drops a UTF-8 BOM' {
         $bytes = [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes('{"keys":[]}')
@@ -431,6 +464,22 @@ Describe 'New-JwksPqcReport' {
         @{ keys = @((New-TestJwk -Kid 'abc').Jwk) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $live
         $r = New-JwksPqcReport -Path $live -OutputPath $out
         @($r.Changes | Where-Object Change -like 'Key rotation: 1 key(s) added, 1 removed*') | Should -HaveCount 1
+    }
+    It 'reports a provider that starts advertising a second key set as a change' {
+        $snapshot = {
+            param($KeysUri)
+            [pscustomobject]@{
+                Status = 'Green'; Verifiers = @(); Applications = @()
+                IdentityProviders = @([pscustomobject]@{ Name = 'idp'; Status = 'OK'; KeysUri = $KeysUri; KeyCount = 1; KeyTypes = @(); PublishedKeys = @(); Findings = @() })
+            }
+        }
+        $compare = { param($p, $c) & (Get-Module JwksProbe) { param($p, $c) Compare-PqcReport -Previous $p -Current $c } $p $c }
+        $started = @(& $compare (& $snapshot $null) (& $snapshot 'https://idp.example/keys2'))
+        $started | Should -HaveCount 1
+        $started[0].Impact | Should -Be 'Medium'
+        $started[0].Change | Should -BeLike 'Started advertising a second key set (keys_uri: https://idp.example/keys2)*'
+        @(& $compare (& $snapshot 'https://idp.example/keys2') (& $snapshot 'https://idp.example/keys2')) | Should -HaveCount 0
+        @(& $compare (& $snapshot 'https://idp.example/keys2') (& $snapshot $null))[0].Change | Should -BeLike 'No longer advertises*'
     }
     It 'resolves a relative -OutputPath against the PowerShell location, not the process directory' {
         $work = Join-Path $dir 'work'; $elsewhere = Join-Path $dir 'elsewhere'

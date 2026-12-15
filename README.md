@@ -81,7 +81,7 @@ What JwksProbe gives an Entra admin or app owner:
 | Cmdlet | What it does |
 | --- | --- |
 | `Get-JwksKey` | Fetches a JWKS (`-Uri`, `-Issuer` via OIDC discovery, `-TenantId` for Entra, `-Path`, `-Json`) and decodes each key: type, size, curve, RFC 7638 thumbprint, x5c certificate details, and extension members. It returns unknown keys too, flagged as not understood. |
-| `Test-JwksPublisher` | Runs 16 rules over a published JWKS. Findings include leaked private key material, symmetric keys, weak RSA, alg/kty mismatches, duplicate `kid`, x5c/x5t not matching the key, expired certificates, wrong-case `kty`, plain HTTP, and the info-level ossification risks (post-quantum or unknown key types, extension members). |
+| `Test-JwksPublisher` | Runs 17 rules over a published JWKS. Findings include leaked private key material, symmetric keys, weak RSA, alg/kty mismatches, duplicate `kid`, x5c/x5t not matching the key, expired certificates, wrong-case `kty`, plain HTTP, and the info-level ossification risks (post-quantum or unknown key types, extension members). |
 | `Get-JwksTestCase` | Loads the [jwt-ossification-tests](https://github.com/cjpatton/jwt-ossification-tests) suite: 60 cases, each a JWKS, a JWT, and the expected `verify`/`reject`. |
 | `Test-JwksOssification` | Runs the suite against a verifier and classifies each deviation. |
 | `Install-JwksProbeDependency` | Downloads Microsoft.IdentityModel.* from nuget.org, checks each package against nuget.org's published SHA-512, and caches it. The hash comes from the same host as the package, so it detects corruption, not a compromised nuget.org. |
@@ -203,6 +203,7 @@ Entra already publishes two non-registered members (`issuer`, `cloud_instance_na
 | JWKS014 | Warning | `kty` with the wrong case (case-sensitive, so it's an unknown type) |
 | JWKS015 | Error | JWKS fetched over plain HTTP |
 | JWKS016 | Info | Unexpected Content-Type, no Cache-Control, a redirected `jwks_uri`, or a `jwks_uri` on a different host from the issuer |
+| JWKS017 | Info | The discovery document advertises a second key set (`keys_uri`) that was not checked |
 
 ## Roadmap
 
@@ -214,7 +215,7 @@ Planned cmdlets to make Entra discovery seamless:
 | `-AppId` on `Get-JwksKey` / `Test-JwksPublisher -TenantId` | Resolve the app-specific JWKS (`?appid=`) for apps with custom signing keys without building the URL by hand. |
 | `Get-JwksEntraFederatedIssuer` | List the external issuers Entra itself trusts: federated identity credentials (GitHub Actions, AKS, AWS, GCP) and External ID OIDC identity providers. Pipe the results straight into `Test-JwksPublisher -Issuer`. |
 | `Export-JwksSnapshot` / `Compare-JwksSnapshot` | Baseline a JWKS and diff it on a schedule: new key types, new members, `kid` changes, certificate expiry. This is a canary for the day Entra publishes its first `AKP` key. |
-| `New-JwksPqcReport`: discovery signals | Flag when a provider's discovery document advertises a post-quantum signing algorithm (`id_token_signing_alg_values_supported`) or a second key set, before any post-quantum key appears at `jwks_uri`. |
+| `New-JwksPqcReport`: advertised algorithms | Flag when a provider's discovery document advertises a post-quantum signing algorithm (`id_token_signing_alg_values_supported`), before any post-quantum key appears at `jwks_uri`. |
 | `Start-JwksMockIssuer` | A local OIDC issuer that serves a JWKS containing an ML-DSA key and signs test tokens. Point a staging deployment of an app at it to test the whole flow. |
 
 ### Standards to watch
@@ -224,7 +225,12 @@ Where providers publish post-quantum keys is not settled. Two early, individual 
 - [OSKAN](https://dickhardt.github.io/oskan/main.html) (draft 00, December 2026) puts keys for new algorithms in a second key set at a new discovery field (`keys_uri`, a placeholder name) and leaves `jwks_uri` unchanged for existing clients.
 - [draft-demedeiros-oidc-crypto-agility](https://datatracker.ietf.org/doc/draft-demedeiros-oidc-crypto-agility/) adds an algorithm parameter to the `jwks_uri` request, so the key set returned depends on what the client asks for.
 
-JwksProbe reads `jwks_uri` only. If a provider you depend on adopts a second key set, point `Test-JwksPublisher -Uri` and `New-JwksPqcReport -Uri` at it. Both accept any JWKS URL.
+JwksProbe fetches keys from `jwks_uri` only, but it tells you when a provider advertises a second key set:
+
+- `Test-JwksPublisher` reports a `keys_uri` in the discovery document as a JWKS017 Info finding.
+- `New-JwksPqcReport` shows it against the provider, turns the report Amber while it is unassessed, and lists the week it first appears in the week-on-week changes.
+
+To include the second key set, point `Test-JwksPublisher -Uri` or `New-JwksPqcReport -Uri` at it. Both accept any JWKS URL. `keys_uri` is a placeholder name in the draft, so the name JwksProbe looks for may change in a later version.
 
 ## About the test suite
 
