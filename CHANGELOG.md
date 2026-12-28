@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - `New-JwksPqcReport`: weekly post-quantum readiness report (HTML for management, JSON for week-over-week comparison) covering identity provider key sets, verifier PQC readiness and an application register. Example register in `Examples/application-register.csv`.
 - `Test-JwksOssification -Summary` output has a `Cases` property listing every case that was run.

@@ -1,6 +1,6 @@
 @{
     RootModule        = 'JwksProbe.psm1'
-    ModuleVersion     = '0.1.0'
+    ModuleVersion     = '0.2.0'
     GUID              = 'b7d6a0f2-3c1e-4e8a-9a55-0c4f7e2d9b61'
     Author            = 'Darren Robinson'
     CompanyName       = 'Community'
@@ -18,7 +18,7 @@
             Tags         = @('JWT', 'JWKS', 'JWK', 'JOSE', 'OIDC', 'OAuth', 'EntraID', 'Identity', 'PostQuantum', 'PQC', 'MLDSA', 'EnterpriseApplications', 'AzureAD', 'Security', 'RFC7517')
             LicenseUri   = 'https://github.com/darrenjrobinson/JwksProbe/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/darrenjrobinson/JwksProbe'
-            ReleaseNotes = 'Initial release.'
+            ReleaseNotes = 'New-JwksPqcReport: weekly post-quantum readiness report. New rules JWKS017 (second key set advertised in discovery) and JWKS018 (different keys for clients that send Accept: application/jwks+json). Time and size limits on JWKS fetches. HPKE algorithms accepted; unknown AKP algorithms reported as Info. Full list: https://github.com/darrenjrobinson/JwksProbe/blob/main/CHANGELOG.md'
         }
     }
 }
