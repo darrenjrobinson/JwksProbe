@@ -115,6 +115,11 @@ Describe 'Test-JwksPublisher' {
         $f.Severity | Sort-Object -Unique | Should -Be 'Info'
         @($f | Where-Object { $_.RuleId -eq 'JWKS013' -and $_.Message -like '*is not an AKP algorithm this version knows*' }).Kid | Sort-Object | Should -Be 'old', 'slh'
     }
+    It 'still reports an AKP key whose alg belongs to another key type as JWKS006 (<_>)' -ForEach 'RS256', 'ES256', 'EdDSA', 'HS256' {
+        $f = @(Test-JwksPublisher -Json (@{ keys = @([ordered]@{ kty = 'AKP'; kid = 'bad'; alg = $_; use = 'sig'; pub = 'AAAA' }) } | ConvertTo-Json -Depth 5))
+        @($f | Where-Object { $_.RuleId -eq 'JWKS006' -and $_.Severity -eq 'Error' }) | Should -HaveCount 1
+        @($f | Where-Object Message -like '*not an AKP algorithm this version knows*') | Should -HaveCount 0
+    }
     It 'flags duplicate kids and use+key_ops together' {
         $a = (New-TestJwk -Kid 'dup').Jwk; $b = (New-TestJwk -Kid 'dup').Jwk; $b.key_ops = @('verify')
         $ids = (Test-JwksPublisher -Json (@{ keys = @($a, $b) } | ConvertTo-Json -Depth 5)).RuleId
@@ -226,6 +231,12 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                         '/oskan/.well-known/openid-configuration' {
                             # Advertises a second key set (OSKAN draft keys_uri); '/keys' also serves it.
                             $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/oskan`",`"jwks_uri`":`"$base/keys`",`"keys_uri`":`"$base/keys?set=2`"}")
+                            $res.ContentType = 'application/json'; $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        { $_ -match '^/oskan-to/([a-z-]+)/\.well-known/openid-configuration$' } {
+                            # keys_uri points at the route named in the path.
+                            $route = $_.Split('/')[2]
+                            $b = [Text.Encoding]::UTF8.GetBytes("{`"issuer`":`"$base/oskan-to/$route`",`"jwks_uri`":`"$base/keys`",`"keys_uri`":`"$base/$route`"}")
                             $res.ContentType = 'application/json'; $res.OutputStream.Write($b, 0, $b.Length)
                         }
                         '/oskan-bad/.well-known/openid-configuration' {
@@ -356,6 +367,13 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
             $r2 = New-JwksPqcReport -Issuer "$base/oskan" -Uri "$base/keys?set=2" -OutputPath $out -NoCompare
             ($r2.IdentityProviders | Where-Object Kind -eq 'Issuer').KeysUriAssessed | Should -BeTrue
             @($r2.Reasons | Where-Object Text -like '*did not assess*') | Should -HaveCount 0
+
+            # The JWKS017 finding must agree with the assessment, in both the unassessed and assessed runs.
+            ($r.IdentityProviders[0].Findings | Where-Object RuleId -eq 'JWKS017').Message | Should -BeLike '*was not checked*'
+            $f = @(($r2.IdentityProviders | Where-Object Kind -eq 'Issuer').Findings | Where-Object RuleId -eq 'JWKS017')
+            $f | Should -HaveCount 1
+            $f[0].Message | Should -BeLike '*assessed separately in this report*'
+            foreach ($file in $r2.HtmlPath, $r2.JsonPath) { Get-Content -LiteralPath $file -Raw | Should -Not -Match 'was not checked' }
         }
         finally { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -403,6 +421,20 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
             $html | Should -Match '1 more, only for clients that send'
         }
         finally { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'does not count a second key set as assessed when <Why>' -ForEach @(
+        @{ Route = 'missing'; Why = 'its URL returns 404' }
+        @{ Route = 'ua'; Why = 'its URL returns something that is not a key set' }
+    ) {
+        $r = New-JwksPqcReport -Issuer "$base/oskan-to/$Route" -Uri "$base/$Route" -OutputPath ([IO.Path]::GetTempPath()) -NoCompare -WhatIf
+        $idp = $r.IdentityProviders | Where-Object Kind -eq 'Issuer'
+        $idp.KeysUriAssessed | Should -BeFalse
+        ($idp.Findings | Where-Object RuleId -eq 'JWKS017').Message | Should -BeLike '*was not checked*'
+        @($r.Reasons | Where-Object Text -like '*did not assess*could not be read as a key set*') | Should -HaveCount 1
+    }
+    It 'matches a second key set given with -Uri that redirects' {
+        $r = New-JwksPqcReport -Issuer "$base/oskan-to/redirect-keys" -Uri "$base/redirect-keys" -OutputPath ([IO.Path]::GetTempPath()) -NoCompare -WhatIf
+        ($r.IdentityProviders | Where-Object Kind -eq 'Issuer').KeysUriAssessed | Should -BeTrue
     }
     It 'decodes binary content and drops a UTF-8 BOM' {
         $bytes = [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes('{"keys":[]}')

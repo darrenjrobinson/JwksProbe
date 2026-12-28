@@ -155,8 +155,10 @@ function Get-JwksLintFinding {
             if ($info.Alg -and $info.Alg -ne '<invalid>' -and $script:AlgByKty.ContainsKey($kty) -and $script:KnownKty -ccontains $kty) {
                 if ($script:AlgByKty[$kty] -cnotcontains $info.Alg) {
                     # AKP exists to take new algorithms (SLH-DSA and FN-DSA are still drafts), so an alg this
-                    # version does not know is expected there, not a publisher mistake.
-                    if ($kty -ceq 'AKP') { & $add 'JWKS013' 'Info' $id "alg '$($info.Alg)' is not an AKP algorithm this version knows. Only ML-DSA-44, ML-DSA-65 and ML-DSA-87 are registered so far; it may come from a draft." 'RFC 9964' }
+                    # version does not know is expected there, not a publisher mistake. An alg that belongs to
+                    # another key type (RS256 on an AKP key) still is one.
+                    $otherKty = @($script:AlgByKty.Keys | Where-Object { $script:AlgByKty[$_] -ccontains $info.Alg })
+                    if ($kty -ceq 'AKP' -and -not $otherKty.Count) { & $add 'JWKS013' 'Info' $id "alg '$($info.Alg)' is not an AKP algorithm this version knows. Only ML-DSA-44, ML-DSA-65 and ML-DSA-87 are registered so far; it may come from a draft." 'RFC 9964' }
                     else { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' is not valid for kty '$kty'." 'RFC 7518 section 3.1' }
                 }
                 elseif ($kty -ceq 'EC' -and $script:EcCurveForAlg.ContainsKey($info.Alg) -and $info.Crv -cne $script:EcCurveForAlg[$info.Alg]) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' requires crv '$($script:EcCurveForAlg[$info.Alg])', key declares '$($info.Crv)'." 'RFC 7518 section 3.4' }
