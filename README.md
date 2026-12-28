@@ -81,7 +81,7 @@ What JwksProbe gives an Entra admin or app owner:
 | Cmdlet | What it does |
 | --- | --- |
 | `Get-JwksKey` | Fetches a JWKS (`-Uri`, `-Issuer` via OIDC discovery, `-TenantId` for Entra, `-Path`, `-Json`) and decodes each key: type, size, curve, RFC 7638 thumbprint, x5c certificate details, and extension members. It returns unknown keys too, flagged as not understood. |
-| `Test-JwksPublisher` | Runs 17 rules over a published JWKS. Findings include leaked private key material, symmetric keys, weak RSA, alg/kty mismatches, duplicate `kid`, x5c/x5t not matching the key, expired certificates, wrong-case `kty`, plain HTTP, and the info-level ossification risks (post-quantum or unknown key types, extension members). |
+| `Test-JwksPublisher` | Runs 18 rules over a published JWKS. Findings include leaked private key material, symmetric keys, weak RSA, alg/kty mismatches, duplicate `kid`, x5c/x5t not matching the key, expired certificates, wrong-case `kty`, plain HTTP, and the info-level ossification risks (post-quantum or unknown key types, extension members). |
 | `Get-JwksTestCase` | Loads the [jwt-ossification-tests](https://github.com/cjpatton/jwt-ossification-tests) suite: 60 cases, each a JWKS, a JWT, and the expected `verify`/`reject`. |
 | `Test-JwksOssification` | Runs the suite against a verifier and classifies each deviation. |
 | `Install-JwksProbeDependency` | Downloads Microsoft.IdentityModel.* from nuget.org, checks each package against nuget.org's published SHA-512, and caches it. The hash comes from the same host as the package, so it detects corruption, not a compromised nuget.org. |
@@ -204,6 +204,7 @@ Entra already publishes two non-registered members (`issuer`, `cloud_instance_na
 | JWKS015 | Error | JWKS fetched over plain HTTP |
 | JWKS016 | Info | Unexpected Content-Type, no Cache-Control, a redirected `jwks_uri`, or a `jwks_uri` on a different host from the issuer |
 | JWKS017 | Info | The discovery document advertises a second key set (`keys_uri`) that was not checked |
+| JWKS018 | Info | Clients that send `Accept: application/jwks+json` get different keys, those responses lack `Vary: Accept`, or the comparison failed |
 
 ## Roadmap
 
@@ -225,16 +226,23 @@ Where providers publish post-quantum keys is not settled. Three early, individua
 
 - [OSKAN](https://dickhardt.github.io/oskan/main.html) (draft 00, December 2026) puts keys for new algorithms in a second key set at a new discovery field (`keys_uri`, a placeholder name) and leaves `jwks_uri` unchanged for existing clients.
 - [draft-demedeiros-oidc-crypto-agility](https://datatracker.ietf.org/doc/draft-demedeiros-oidc-crypto-agility/) adds an algorithm parameter to the `jwks_uri` request, so the key set returned depends on what the client asks for.
-- [draft-campbell-accept-jwks](https://datatracker.ietf.org/doc/draft-campbell-accept-jwks/) (draft 00, December 2026) keeps one `jwks_uri` but lets a provider leave post-quantum keys out unless the request's `Accept` header names `application/jwks+json`. JwksProbe does not send that media type yet, so it would not see those keys.
+- [draft-campbell-accept-jwks](https://datatracker.ietf.org/doc/draft-campbell-accept-jwks/) (draft 00, December 2026) keeps one `jwks_uri` but lets a provider leave post-quantum keys out unless the request's `Accept` header names `application/jwks+json`.
 
 A fourth draft covers the relying-party side: [draft-laxsharma-jose-jwk-set-processing](https://datatracker.ietf.org/doc/draft-laxsharma-jose-jwk-set-processing/) (draft 00, December 2026) would update RFC 7517 so that ignoring unusable keys is a MUST, not a SHOULD.
 
-JwksProbe fetches keys from `jwks_uri` only, but it tells you when a provider advertises a second key set:
+JwksProbe fetches keys from `jwks_uri` only, but it tells you when a provider publishes keys another way.
+
+For a second key set advertised in discovery:
 
 - `Test-JwksPublisher` reports a `keys_uri` in the discovery document as a JWKS017 Info finding.
 - `New-JwksPqcReport` shows it against the provider, turns the report Amber while it is unassessed, and lists the week it first appears in the week-on-week changes.
 
 To include the second key set, point `Test-JwksPublisher -Uri` or `New-JwksPqcReport -Uri` at it. Both accept any JWKS URL. `keys_uri` is a placeholder name in the draft, so the name JwksProbe looks for may change in a later version.
+
+For keys that depend on the `Accept` header, `Test-JwksPublisher` and `New-JwksPqcReport` request `jwks_uri` twice: once the way existing apps do, and once naming `application/jwks+json`.
+
+- `Test-JwksPublisher` reports any difference as a JWKS018 Info finding. The other rules check only the key set existing apps receive.
+- `New-JwksPqcReport` shows post-quantum keys found only in the second response as "on request", and lists their first appearance as a High-impact change. They don't change the overall status, because existing apps don't receive them.
 
 ## About the test suite
 

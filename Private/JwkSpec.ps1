@@ -17,6 +17,12 @@ $script:KnownKty = @('RSA', 'EC', 'OKP', 'oct', 'AKP')
 # section 3.1). The draft calls the name a placeholder, so it is defined once here.
 $script:SecondKeySetMember = 'keys_uri'
 
+# Media type a client names in Accept to say it can handle keys it does not understand
+# (draft-campbell-accept-jwks-00 section 3). A provider may leave post-quantum keys out of the
+# response when it is absent. FullSetAccept is the header value the draft suggests.
+$script:FullSetMediaType = 'application/jwks+json'
+$script:FullSetAccept = "$script:FullSetMediaType, application/jwk-set+json;q=0.9, application/json;q=0.8"
+
 $script:RequiredJwkMembers = @{
     RSA = @('n', 'e')
     EC  = @('crv', 'x', 'y')

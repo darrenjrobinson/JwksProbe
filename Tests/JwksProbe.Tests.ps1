@@ -204,6 +204,7 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
             param($base)
             $jwks = '{"keys":[{"kty":"RSA","kid":"k","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}'
             $h = [System.Net.HttpListener]::new(); $h.Prefixes.Add("$base/"); $h.Prefixes.Add("$($base.Replace('127.0.0.1', 'localhost'))/"); $h.Start()
+            $fullHits = 0
             while ($h.IsListening) {
                 $ctx = $h.GetContext(); $res = $ctx.Response
                 try {
@@ -235,6 +236,25 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                             $b = [Text.Encoding]::UTF8.GetBytes($jwks)
                             $res.ContentType = 'application/octet-stream'; $res.OutputStream.Write($b, 0, $b.Length)
                         }
+                        { $_ -like '/accept/*' } {
+                            # Content varies with Accept: application/jwks+json (draft-campbell-accept-jwks).
+                            $full = [string]$ctx.Request.Headers['Accept'] -like '*application/jwks+json*'
+                            if ($full) { $fullHits++ }
+                            $akp = '{"kty":"AKP","kid":"pq1","alg":"ML-DSA-65","pub":"AAAA"}'
+                            $odd = '{"kty":"NEW","kid":"odd","a":1,"b":"x"}'
+                            $text = $jwks
+                            switch ($_) {
+                                '/accept/differs' { $res.AddHeader('Vary', 'Accept-Encoding, accept'); if ($full) { $text = $jwks.Replace(']}', ",$akp]}") } }
+                                '/accept/no-vary' { if ($full) { $text = $jwks.Replace(']}', ",$akp]}") } }
+                                '/accept/same' { $text = if ($full) { $jwks.Replace('"keys":[', '"keys": [ {"b":"x", "a": 1, "kid":"odd","kty":"NEW"}, ') } else { $jwks.Replace(']}', ",$odd]}") } }
+                                '/accept/refuses' { if ($full) { $res.StatusCode = 406 } }
+                                '/accept/broken' { if ($full) { $text = '<html>' } }
+                            }
+                            $b = [Text.Encoding]::UTF8.GetBytes($text)
+                            $res.ContentType = if ($full) { 'application/jwks+json' } else { 'application/json' }
+                            $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/full-hits' { $b = [Text.Encoding]::UTF8.GetBytes([string]$fullHits); $res.ContentType = 'text/plain'; $res.OutputStream.Write($b, 0, $b.Length) }
                         '/chunked-huge' {
                             # No Content-Length; would be 256 MB if the client kept reading.
                             $res.SendChunked = $true; $res.ContentType = 'application/json'
@@ -335,6 +355,48 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
             $r2 = New-JwksPqcReport -Issuer "$base/oskan" -Uri "$base/keys?set=2" -OutputPath $out -NoCompare
             ($r2.IdentityProviders | Where-Object Kind -eq 'Issuer').KeysUriAssessed | Should -BeTrue
             @($r2.Reasons | Where-Object Text -like '*did not assess*') | Should -HaveCount 0
+        }
+        finally { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'reports keys served only to clients that send Accept: application/jwks+json as JWKS018' {
+        $all = @(Test-JwksPublisher -Uri "$base/accept/differs")
+        $f = @($all | Where-Object RuleId -eq 'JWKS018')
+        $f | Should -HaveCount 1
+        $f[0].Severity | Should -Be 'Info'
+        $f[0].Message | Should -BeLike '*Added: pq1 (AKP ML-DSA-65).*'
+        $all.RuleId | Should -Not -Contain 'JWKS013'   # the default key set, which the other rules check, has no AKP key
+    }
+    It 'also reports a missing Vary: Accept when the key sets differ' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/no-vary" | Where-Object RuleId -eq 'JWKS018')
+        $f | Should -HaveCount 2
+        @($f | Where-Object Message -like '*Vary: Accept*') | Should -HaveCount 1
+    }
+    It 'ignores key order, member order and whitespace when comparing the two key sets' {
+        (Test-JwksPublisher -Uri "$base/accept/same").RuleId | Should -Not -Contain 'JWKS018'
+    }
+    It 'keeps the main result when the second request fails (<_>)' -ForEach 'refuses', 'broken' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/$_")
+        @($f | Where-Object { $_.RuleId -eq 'JWKS018' -and $_.Message -like 'Could not check*' }) | Should -HaveCount 1
+        $f.RuleId | Should -Not -Contain 'JWKS001'
+    }
+    It 'makes no second request for Get-JwksKey' {
+        $before = [int](Invoke-RestMethod "$base/full-hits")
+        @(Get-JwksKey -Uri "$base/accept/differs") | Should -HaveCount 1
+        [int](Invoke-RestMethod "$base/full-hits") | Should -Be $before
+        $null = Test-JwksPublisher -Uri "$base/accept/differs"
+        [int](Invoke-RestMethod "$base/full-hits") | Should -Be ($before + 1)
+    }
+    It 'shows post-quantum keys available on request in the PQC report without counting them as published' {
+        $out = Join-Path ([IO.Path]::GetTempPath()) "jwksprobe-accept-$([guid]::NewGuid().ToString('N'))"
+        try {
+            $r = New-JwksPqcReport -Uri "$base/accept/differs" -OutputPath $out -NoCompare
+            $r.IdentityProviders[0].FullSetPostQuantumKeys | Should -Be 1
+            $r.IdentityProviders[0].PostQuantumKeys | Should -Be 0
+            $r.Metrics.PostQuantumKeysOnRequest | Should -Be 1
+            @($r.Reasons | Where-Object Text -like '*post-quantum*') | Should -HaveCount 0
+            $html = Get-Content -LiteralPath $r.HtmlPath -Raw
+            $html | Should -Match '1 on request'
+            $html | Should -Match '1 more, only for clients that send'
         }
         finally { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -480,6 +542,28 @@ Describe 'New-JwksPqcReport' {
         $started[0].Change | Should -BeLike 'Started advertising a second key set (keys_uri: https://idp.example/keys2)*'
         @(& $compare (& $snapshot 'https://idp.example/keys2') (& $snapshot 'https://idp.example/keys2')) | Should -HaveCount 0
         @(& $compare (& $snapshot 'https://idp.example/keys2') (& $snapshot $null))[0].Change | Should -BeLike 'No longer advertises*'
+    }
+    It 'reports post-quantum keys that first appear for application/jwks+json clients as a high-impact change' {
+        $snapshot = {
+            param([hashtable]$Extra)
+            $idp = @{ Name = 'idp'; Status = 'OK'; KeyCount = 1; KeyTypes = @(); PublishedKeys = @(); Findings = @() } + $Extra
+            [pscustomobject]@{ Status = 'Green'; Verifiers = @(); Applications = @(); IdentityProviders = @([pscustomobject]$idp) }
+        }
+        $compare = { param($p, $c) & (Get-Module JwksProbe) { param($p, $c) Compare-PqcReport -Previous $p -Current $c } $p $c }
+        $old = & $snapshot @{}   # written before the field existed
+        $none = & $snapshot @{ FullSetPostQuantumKeys = 0; FullSetAddedKeys = @(); FullSetError = $null }
+        $some = & $snapshot @{ FullSetPostQuantumKeys = 1; FullSetError = $null; FullSetAddedKeys = @([pscustomobject]@{ Kid = 'pq1'; Label = 'AKP ML-DSA-65'; PostQuantum = $true }) }
+        $failed = & $snapshot @{ FullSetPostQuantumKeys = 0; FullSetAddedKeys = @(); FullSetError = 'HTTP 406' }
+        @(& $compare $old $none) | Should -HaveCount 0
+        foreach ($previous in $old, $none) {
+            $x = @(& $compare $previous $some)
+            $x | Should -HaveCount 1
+            $x[0].Impact | Should -Be 'High'
+            $x[0].Change | Should -BeLike 'Now gives post-quantum keys (AKP ML-DSA-65)*'
+        }
+        @(& $compare $some $some) | Should -HaveCount 0
+        @(& $compare $some $none)[0].Change | Should -BeLike 'No longer gives extra*'
+        @(& $compare $some $failed) | Should -HaveCount 0   # a failed check is not evidence of removal
     }
     It 'resolves a relative -OutputPath against the PowerShell location, not the process directory' {
         $work = Join-Path $dir 'work'; $elsewhere = Join-Path $dir 'elsewhere'

@@ -11,7 +11,9 @@ function New-JwksPqcReport {
              published yet, and any key types relying parties may not understand. If a provider's
              discovery document advertises a second key set (keys_uri, OSKAN draft), the report says
              so and is Amber until that URL is also given with -Uri: post-quantum keys may be
-             published there and not at jwks_uri.
+             published there and not at jwks_uri. It also asks each provider for the key set it gives
+             clients that send Accept: application/jwks+json, and shows any post-quantum keys found
+             only there. Those do not affect the overall status: existing apps do not receive them.
           2. Runs the jwt-ossification-tests suite against each -Verifier, and/or summarises results you
              pass in with -OssificationResult (from Test-JwksOssification -ScriptBlock / -Command).
              A verifier is PQC-ready when it was run against every post-quantum (A*) case in the suite
@@ -193,6 +195,7 @@ function New-JwksPqcReport {
             IdentityProviders        = @($issuers).Count
             IdentityProvidersFailed  = @($issuers | Where-Object Status -ne 'OK').Count
             PostQuantumKeys          = [int](($issuers | Measure-Object PostQuantumKeys -Sum).Sum)
+            PostQuantumKeysOnRequest = [int](($issuers | Measure-Object FullSetPostQuantumKeys -Sum).Sum)
             IdentityProvidersWithPqc = $pqIssuers.Count
             VerifiersTested          = $testedVerifiers.Count
             VerifiersPqcReady        = @($testedVerifiers | Where-Object PqcReady).Count
@@ -260,6 +263,9 @@ function Get-PqcIssuerAssessment {
         KeyCount           = 0
         KeyTypes           = @()
         PostQuantumKeys    = 0
+        FullSetPostQuantumKeys = 0
+        FullSetAddedKeys   = @()
+        FullSetError       = $null
         UnknownKeyTypes    = 0
         EarliestCertExpiry = $null
         FindingCounts      = [ordered]@{ Critical = 0; Error = 0; Warning = 0; Info = 0 }
@@ -267,9 +273,15 @@ function Get-PqcIssuerAssessment {
         Findings           = @()
     }
     try {
-        $src = Resolve-JwksSource @Params -ErrorAction Stop
+        $src = Resolve-JwksSource @Params -IncludeFullSet -ErrorAction Stop
         $a.JwksUri = if ($src.FinalUri) { $src.FinalUri } elseif ($src.JwksUri) { $src.JwksUri } else { $src.Source }
         $a.KeysUri = $src.KeysUri
+        $diff = Compare-JwksFullSet -Source $src
+        if ($diff) {
+            $a.FullSetError = $diff.Error
+            $a.FullSetAddedKeys = @($diff.Added | ForEach-Object { [pscustomobject][ordered]@{ Kid = $_.Kid; Label = Get-PqcKeyLabel $_; PostQuantum = Test-PqcKey $_ } })
+            $a.FullSetPostQuantumKeys = @($a.FullSetAddedKeys | Where-Object PostQuantum).Count
+        }
         $rank = @{ Info = 0; Warning = 1; Error = 2; Critical = 3 }
         $findings = @(Get-JwksLintFinding -Source $src | Sort-Object { - $rank[$_.Severity] }, RuleId)
         $a.Findings = @($findings | ForEach-Object { [pscustomobject][ordered]@{ RuleId = $_.RuleId; Severity = $_.Severity; Kid = $_.Kid; Message = $_.Message } })
@@ -483,6 +495,11 @@ function Compare-PqcReport {
         if ($c.KeysUri -and -not $p.KeysUri) { & $change 'Medium' 'Identity provider' $n "Started advertising a second key set (keys_uri: $($c.KeysUri)). Keys for new algorithms, including post-quantum keys, may now be published there." }
         elseif ($p.KeysUri -and -not $c.KeysUri) { & $change 'Low' 'Identity provider' $n 'No longer advertises a second key set (keys_uri).' }
         elseif ($c.KeysUri -and $p.KeysUri -cne $c.KeysUri) { & $change 'Low' 'Identity provider' $n "Second key set (keys_uri) moved to $($c.KeysUri)." }
+        if ($c.FullSetPostQuantumKeys -and -not $p.FullSetPostQuantumKeys) {
+            $labels = @($c.FullSetAddedKeys | Where-Object PostQuantum | ForEach-Object { $_.Label } | Sort-Object -Unique) -join ', '
+            & $change 'High' 'Identity provider' $n "Now gives post-quantum keys ($labels) to clients that send Accept: $($script:FullSetMediaType). Apps that do not send it still get a key set without them."
+        }
+        elseif ($p.FullSetPostQuantumKeys -and -not $c.FullSetPostQuantumKeys -and -not $c.FullSetError) { & $change 'Low' 'Identity provider' $n "No longer gives extra post-quantum keys to clients that send Accept: $($script:FullSetMediaType)." }
         $pLabels = @($p.KeyTypes | ForEach-Object { $_.Label })
         $cLabels = @($c.KeyTypes | ForEach-Object { $_.Label })
         foreach ($l in $cLabels | Where-Object { $pLabels -cnotcontains $_ }) {
@@ -591,7 +608,7 @@ code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-b
 
     & $w "<div class=`"banner $($Report.Status)`"><div class=`"big`">$(& $e $Report.Status.ToUpper())</div><div>$(& $e $headline)</div></div>"
 
-    $pqText = if ($m.IdentityProviders -eq 0) { 'n/a' } elseif ($m.PostQuantumKeys) { [string]$m.PostQuantumKeys } else { 'None yet' }
+    $pqText = if ($m.IdentityProviders -eq 0) { 'n/a' } elseif ($m.PostQuantumKeys) { [string]$m.PostQuantumKeys } elseif ($m.PostQuantumKeysOnRequest) { "$($m.PostQuantumKeysOnRequest) on request" } else { 'None yet' }
     & $w '<div class="tiles">'
     & $w "<div class=`"tile`"><div class=`"v`">$($m.IdentityProviders)</div><div class=`"l`">Identity providers assessed$(if ($m.IdentityProvidersFailed) { " ($($m.IdentityProvidersFailed) failed)" })</div></div>"
     & $w "<div class=`"tile`"><div class=`"v`">$(& $e $pqText)</div><div class=`"l`">Post-quantum signing keys published$(if ($m.IdentityProvidersWithPqc) { " by $($m.IdentityProvidersWithPqc) provider(s)" })</div></div>"
@@ -628,6 +645,7 @@ code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-b
             $st = if ($i.Status -eq 'OK') { & $pill 'OK' 'Green' } else { & $pill $i.Status 'Amber' }
             $types = ($i.KeyTypes | ForEach-Object { "$(& $e $_.Label) &times; $($_.Total)" }) -join '<br>'
             $pq = if ($i.Status -ne 'OK') { '' } elseif ($i.PostQuantumKeys) { & $pill "$($i.PostQuantumKeys) published" 'Amber' } else { '<span class="muted">Not yet</span>' }
+            if ($i.FullSetPostQuantumKeys) { $pq += "<br><span class=`"muted`">$($i.FullSetPostQuantumKeys) more, only for clients that send <code>Accept: $($script:FullSetMediaType)</code></span>" }
             $fc = $i.FindingCounts
             $fText = @(foreach ($sev in 'Critical', 'Error', 'Warning', 'Info') { if ($fc[$sev]) { "$($fc[$sev]) $sev" } }) -join ', '
             $err = if ($i.Error) { '<br>' + (& $pill $i.Error 'Amber') }

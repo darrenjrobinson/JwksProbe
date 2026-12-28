@@ -7,7 +7,12 @@ function Invoke-JwksWebRequest {
         Returns the body as a decoded string regardless of the response Content-Type.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Uri, [int]$TimeoutSec = 30, [long]$MaxBytes = 1MB)
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [int]$TimeoutSec = 30,
+        [long]$MaxBytes = 1MB,
+        [string]$Accept = 'application/json, application/jwk-set+json;q=0.9, */*;q=0.1'
+    )
 
     $handler = [System.Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $true
@@ -19,7 +24,7 @@ function Invoke-JwksWebRequest {
     $resp = $null; $stream = $null
     try {
         $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Uri)
-        $req.Headers.Accept.ParseAdd('application/json, application/jwk-set+json;q=0.9, */*;q=0.1')
+        $req.Headers.Accept.ParseAdd($Accept)
         # HttpClient sends no User-Agent by default; some WAF/CDN-fronted IdPs refuse such requests.
         $ver = if ($MyInvocation.MyCommand.Module) { $MyInvocation.MyCommand.Module.Version } else { '0.0' }
         $req.Headers.UserAgent.ParseAdd("JwksProbe/$ver")
@@ -52,6 +57,7 @@ function Invoke-JwksWebRequest {
             Content      = ConvertFrom-HttpBody -Bytes $body.ToArray() -ContentType $contentType
             ContentType  = $contentType
             CacheControl = if ($resp.Headers.CacheControl) { $resp.Headers.CacheControl.ToString() }
+            Vary         = @($resp.Headers.Vary)
             Length       = $body.Length
         }
     }
@@ -103,6 +109,8 @@ function Resolve-JwksSource {
     <#
         Turns the public parameter sets (-Uri, -Issuer, -TenantId, -Path, -Json) into
         the raw JWKS text plus where it came from and, for HTTP sources, response details.
+        With -IncludeFullSet, an HTTP source is requested a second time with an Accept header that
+        names application/jwks+json. A failure there is recorded in FullSetError and never thrown.
     #>
     [CmdletBinding()]
     param(
@@ -111,7 +119,8 @@ function Resolve-JwksSource {
         [string]$TenantId,
         [string]$Path,
         [string]$Json,
-        [ValidateSet('Global', 'USGov', 'China')][string]$Cloud = 'Global'
+        [ValidateSet('Global', 'USGov', 'China')][string]$Cloud = 'Global',
+        [switch]$IncludeFullSet
     )
 
     $result = [ordered]@{
@@ -125,6 +134,10 @@ function Resolve-JwksSource {
         StatusCode  = $null
         Discovery   = $null
         KeysUri     = $null
+        Vary        = @()
+        FullSetJson = $null
+        FullSetVary = @()
+        FullSetError = $null
     }
 
     if ($Json) {
@@ -169,8 +182,64 @@ function Resolve-JwksSource {
         $result.ContentType = $resp.ContentType
         $result.CacheControl = $resp.CacheControl
         $result.Json = $resp.Content
+        $result.Vary = $resp.Vary
+        if ($IncludeFullSet) {
+            try {
+                $full = Invoke-JwksWebRequest -Uri $Uri -Accept $script:FullSetAccept
+                $result.FullSetJson = $full.Content
+                $result.FullSetVary = $full.Vary
+            }
+            catch { $result.FullSetError = $_.Exception.Message }
+        }
         return [pscustomobject]$result
     }
 
     throw 'Specify one of -Uri, -Issuer, -TenantId, -Path or -Json.'
+}
+
+function Compare-JwksFullSet {
+    <#
+        Compares the key set existing clients receive with the one served to clients that send
+        Accept: application/jwks+json. Returns $null when there was no second response. Keys are
+        compared, not text, so formatting and order do not matter.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Source)
+
+    if ($Source.FullSetError) { return [pscustomobject]@{ Error = $Source.FullSetError; Added = @(); RemovedCount = 0; VariesOnAccept = $false } }
+    if (-not $Source.FullSetJson) { return }
+
+    $read = {
+        param($Json)
+        $root = ConvertFrom-JwksJson $Json
+        $keys = if ($root.ValueKind -eq 'Object') { Get-JsonMember $root 'keys' }
+        if ($null -eq $keys -or $keys.ValueKind -ne 'Array') { throw 'The response has no "keys" array.' }
+        $i = 0
+        foreach ($k in $keys.EnumerateArray()) {
+            $info = Get-JwkInfo -Jwk $k -Index $i -Source $Source.Source
+            $i++
+            # The thumbprint covers the key material of known types. Otherwise use every member, sorted.
+            $material = $info.Thumbprint
+            if (-not $material) {
+                $material = if ($k.ValueKind -eq 'Object') {
+                    @($k.EnumerateObject() | Sort-Object Name -CaseSensitive | ForEach-Object { '{0}={1}' -f $_.Name, [System.Text.Json.JsonSerializer]::Serialize($_.Value, [System.Text.Json.JsonElement]) }) -join '&'
+                }
+                else { $k.GetRawText() }
+            }
+            [pscustomobject]@{ Id = "$($info.Kid)|$($info.Kty)|$($info.Alg)|$material"; Info = $info }
+        }
+    }
+    # A malformed default set is reported as JWKS001; there is nothing to compare it with.
+    try { $default = @(& $read $Source.Json) } catch { return }
+    try { $full = @(& $read $Source.FullSetJson) }
+    catch { return [pscustomobject]@{ Error = $_.Exception.Message; Added = @(); RemovedCount = 0; VariesOnAccept = $false } }
+
+    $defaultIds = @($default.Id); $fullIds = @($full.Id)
+    $varies = { param($Vary) [bool](@($Vary | Where-Object { $_ -in 'Accept', '*' }).Count) }
+    [pscustomobject]@{
+        Error          = $null
+        Added          = @($full | Where-Object { $defaultIds -cnotcontains $_.Id } | ForEach-Object { $_.Info })
+        RemovedCount   = @($default | Where-Object { $fullIds -cnotcontains $_.Id }).Count
+        VariesOnAccept = (& $varies $Source.Vary) -and (& $varies $Source.FullSetVary)
+    }
 }

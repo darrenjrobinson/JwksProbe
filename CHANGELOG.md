@@ -9,6 +9,8 @@
 - README cites the OpenID Foundation's Post-Quantum OpenID Connect guidance and current library fixes, and the new `Accept` header and JWK Set processing drafts.
 - README: Microsoft.IdentityModel results re-tested on 8.26.0 (same as 8.25.0).
 - New rule JWKS017 (Info): the discovery document advertises a second key set (`keys_uri`, OSKAN draft) that was not checked. `New-JwksPqcReport` records it per provider, is Amber until the URL is also given with `-Uri`, and reports the week it first appears as a change. The second key set is never fetched automatically.
+- New rule JWKS018 (Info): clients that send `Accept: application/jwks+json` get different keys (draft-campbell-accept-jwks). `Test-JwksPublisher` and `New-JwksPqcReport` now request an HTTP `jwks_uri` twice to check this; `Get-JwksKey` does not. The report shows post-quantum keys available only that way and flags their first appearance as a High-impact change.
+- `application/jwks+json` is accepted as a JWKS Content-Type (JWKS016).
 - JWKS and OIDC discovery fetches now have a 30 s timeout (headers and body) and a 1 MB response limit, enforced while streaming: an oversized Content-Length is refused up front and chunked bodies are aborted as soon as they pass the limit.
 - Response bodies are always decoded to text before parsing, so discovery documents and JWKS served as `application/octet-stream` (or with a BOM) resolve correctly.
 - Discovery `jwks_uri` must be an absolute http(s) URI; a host differing from the issuer's warns.
