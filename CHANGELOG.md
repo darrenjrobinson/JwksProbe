@@ -6,7 +6,8 @@
 - `Test-JwksOssification -Summary` output has a `Cases` property listing every case that was run.
 - `Test-JwksPublisher` reports an `alg` it does not know on an `AKP` key as a JWKS013 Info finding instead of a JWKS006 Error: `AKP` is the key type new post-quantum algorithms (SLH-DSA, FN-DSA) will use. `ML-DSA-65-Ed25519` and `ML-DSA-87-Ed448` are no longer listed, following the composite signatures draft.
 - Wording: RFC 7517 section 5 says relying parties *should* ignore key types they do not understand. The report and the `Test-JwksPublisher` help said they must.
-- README cites the OpenID Foundation's Post-Quantum OpenID Connect guidance and current library fixes.
+- README cites the OpenID Foundation's Post-Quantum OpenID Connect guidance and current library fixes, and the new `Accept` header and JWK Set processing drafts.
+- README: Microsoft.IdentityModel results re-tested on 8.26.0 (same as 8.25.0).
 - New rule JWKS017 (Info): the discovery document advertises a second key set (`keys_uri`, OSKAN draft) that was not checked. `New-JwksPqcReport` records it per provider, is Amber until the URL is also given with `-Uri`, and reports the week it first appears as a change. The second key set is never fetched automatically.
 - JWKS and OIDC discovery fetches now have a 30 s timeout (headers and body) and a 1 MB response limit, enforced while streaming: an oversized Content-Length is refused up front and chunked bodies are aborted as soon as they pass the limit.
 - Response bodies are always decoded to text before parsing, so discovery documents and JWKS served as `application/octet-stream` (or with a BOM) resolve correctly.

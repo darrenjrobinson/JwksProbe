@@ -34,7 +34,7 @@ This is not hypothetical. The OpenID Foundation's [Post-Quantum OpenID Connect](
 
 > The bug is that the library throws an error and fails the entire JWKS.
 
-Libraries are being fixed for it now. As of 15 December 2026, [firebase/php-jwt](https://github.com/googleapis/php-jwt), one of the most widely used PHP JWT libraries, has merged a fix ([googleapis/google-cloud-php#9916](https://github.com/googleapis/google-cloud-php/pull/9916), the repository its source now lives in), and fixes are open for [cisco/node-jose](https://github.com/cisco/node-jose/pull/446) and the Rust [biscuit](https://github.com/lawliet89/biscuit/pull/332) library. The OpenID working group tracks the wider transition in [openid/connect#2153](https://github.com/openid/connect/issues/2153). An app in your tenant may be running a version from before its library's fix.
+Libraries are being fixed for it now. As of 29 December 2026, [firebase/php-jwt](https://github.com/googleapis/php-jwt), one of the most widely used PHP JWT libraries, has a fix in [v7.3.1](https://github.com/googleapis/php-jwt/releases/tag/v7.3.1) (16 December), and fixes are open for [cisco/node-jose](https://github.com/cisco/node-jose/pull/446) and the Rust [biscuit](https://github.com/lawliet89/biscuit/pull/332) library. The OpenID working group tracks the wider transition in [openid/connect#2153](https://github.com/openid/connect/issues/2153). An app in your tenant may be running a version from before its library's fix.
 
 What JwksProbe gives an Entra admin or app owner:
 
@@ -63,7 +63,7 @@ What JwksProbe gives an Entra admin or app owner:
 3. **Test the verifier, if it's yours.** For .NET apps on Microsoft.IdentityModel, test the version and `TokenValidationParameters` you ship:
 
    ```powershell
-   Install-JwksProbeDependency -Version 8.25.0
+   Install-JwksProbeDependency -Version 8.26.0
    Test-JwksOssification -Verifier MicrosoftIdentityModel -IdentityModelOption @{ TryAllIssuerSigningKeys = $false } -Summary
    ```
 
@@ -158,9 +158,9 @@ The application register is a CSV you maintain (see [Examples/application-regist
 
 Run it weekly from Task Scheduler, cron, an Azure Automation runbook or a pipeline. Keep `-OutputPath` the same each week so the report can find last week's JSON. A source or verifier that fails is reported in the output; it doesn't stop the run. `-WhatIf` shows what would be written without writing it.
 
-## Example: Microsoft.IdentityModel 8.25.0 (default settings)
+## Example: Microsoft.IdentityModel 8.26.0 (default settings)
 
-Result on PowerShell 7.7 / .NET 11, 2026-12-07: **45 Pass, 9 Ossified, 6 Unsafe.**
+Result on PowerShell 7.7 / .NET 11, 2026-12-29: **45 Pass, 9 Ossified, 6 Unsafe.** Version 8.25.0 gave the same result, with the same cases failing.
 
 | Case | Result | What happened |
 | --- | --- | --- |
@@ -215,15 +215,19 @@ Planned cmdlets to make Entra discovery seamless:
 | `-AppId` on `Get-JwksKey` / `Test-JwksPublisher -TenantId` | Resolve the app-specific JWKS (`?appid=`) for apps with custom signing keys without building the URL by hand. |
 | `Get-JwksEntraFederatedIssuer` | List the external issuers Entra itself trusts: federated identity credentials (GitHub Actions, AKS, AWS, GCP) and External ID OIDC identity providers. Pipe the results straight into `Test-JwksPublisher -Issuer`. |
 | `Export-JwksSnapshot` / `Compare-JwksSnapshot` | Baseline a JWKS and diff it on a schedule: new key types, new members, `kid` changes, certificate expiry. This is a canary for the day Entra publishes its first `AKP` key. |
-| `New-JwksPqcReport`: advertised algorithms | Flag when a provider's discovery document advertises a post-quantum signing algorithm (`id_token_signing_alg_values_supported`), before any post-quantum key appears at `jwks_uri`. |
+| `New-JwksPqcReport`: advertised algorithms | Flag when a provider's discovery document advertises a post-quantum signing algorithm (`id_token_signing_alg_values_supported`, or the OSKAN draft's `id_token_signing_alg_values_sorted`), before any post-quantum key appears at `jwks_uri`. |
+| `Get-JwksTestCase`: second suite | Support [jwk-set-processing-tests](https://github.com/laxsharma/jwk-set-processing-tests) (BSD 3-Clause), the cases for draft-laxsharma-jose-jwk-set-processing. It adds malformed AKP keys and key set refetching. |
 | `Start-JwksMockIssuer` | A local OIDC issuer that serves a JWKS containing an ML-DSA key and signs test tokens. Point a staging deployment of an app at it to test the whole flow. |
 
 ### Standards to watch
 
-Where providers publish post-quantum keys is not settled. Two early, individual proposals in the OpenID working group would change it:
+Where providers publish post-quantum keys is not settled. Three early, individual proposals would change it:
 
 - [OSKAN](https://dickhardt.github.io/oskan/main.html) (draft 00, December 2026) puts keys for new algorithms in a second key set at a new discovery field (`keys_uri`, a placeholder name) and leaves `jwks_uri` unchanged for existing clients.
 - [draft-demedeiros-oidc-crypto-agility](https://datatracker.ietf.org/doc/draft-demedeiros-oidc-crypto-agility/) adds an algorithm parameter to the `jwks_uri` request, so the key set returned depends on what the client asks for.
+- [draft-campbell-accept-jwks](https://datatracker.ietf.org/doc/draft-campbell-accept-jwks/) (draft 00, December 2026) keeps one `jwks_uri` but lets a provider leave post-quantum keys out unless the request's `Accept` header names `application/jwks+json`. JwksProbe does not send that media type yet, so it would not see those keys.
+
+A fourth draft covers the relying-party side: [draft-laxsharma-jose-jwk-set-processing](https://datatracker.ietf.org/doc/draft-laxsharma-jose-jwk-set-processing/) (draft 00, December 2026) would update RFC 7517 so that ignoring unusable keys is a MUST, not a SHOULD.
 
 JwksProbe fetches keys from `jwks_uri` only, but it tells you when a provider advertises a second key set:
 
