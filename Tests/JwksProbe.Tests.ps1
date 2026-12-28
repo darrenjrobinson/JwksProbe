@@ -178,6 +178,32 @@ Describe 'Test-JwksOssification' -Tag 'Network' {
     }
 }
 
+Describe 'Test suite download' {
+    BeforeAll {
+        function Invoke-Save { & (Get-Module JwksProbe) { Save-JwksSuiteFile -Uri 'https://suite.example/f' -OutFile 'unused' } }
+        Mock -ModuleName JwksProbe Start-Sleep { }
+    }
+    It 'retries a temporary failure (<_>)' -ForEach 503, 429 {
+        $script:calls = 0; $script:code = $_
+        Mock -ModuleName JwksProbe Invoke-WebRequest {
+            $script:calls++
+            if ($script:calls -le 2) { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('busy', [System.Net.Http.HttpResponseMessage]::new($script:code)) }
+        }
+        { Invoke-Save } | Should -Not -Throw
+        Should -Invoke -ModuleName JwksProbe Invoke-WebRequest -Exactly 3
+    }
+    It 'gives up after five attempts' {
+        Mock -ModuleName JwksProbe Invoke-WebRequest { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('busy', [System.Net.Http.HttpResponseMessage]::new(503)) }
+        { Invoke-Save } | Should -Throw '*busy*'
+        Should -Invoke -ModuleName JwksProbe Invoke-WebRequest -Exactly 5
+    }
+    It 'does not retry a permanent failure' {
+        Mock -ModuleName JwksProbe Invoke-WebRequest { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('gone', [System.Net.Http.HttpResponseMessage]::new(404)) }
+        { Invoke-Save } | Should -Throw '*gone*'
+        Should -Invoke -ModuleName JwksProbe Invoke-WebRequest -Exactly 1
+    }
+}
+
 Describe 'Fetch hardening' {
     It 'rejects a non-http(s) jwks_uri from discovery' {
         { & (Get-Module JwksProbe) { Assert-JwksUri -JwksUri 'file:///etc/passwd' -Issuer 'https://idp.example' } } | Should -Throw '*not an absolute http(s) URI*'

@@ -39,13 +39,13 @@ function Get-JwksTestCase {
             Write-Verbose "Downloading test suite $Repository@$Commit"
             $null = New-Item -ItemType Directory -Path $root -Force
             $tmpIndex = "$index.tmp"
-            Invoke-WebRequest "$raw/cases.json" -OutFile $tmpIndex -ErrorAction Stop
+            Save-JwksSuiteFile -Uri "$raw/cases.json" -OutFile $tmpIndex
             $files = (Get-Content $tmpIndex -Raw | ConvertFrom-Json) | ForEach-Object { $_.jwks; $_.token } | Sort-Object -Unique
             foreach ($f in $files) {
                 if ($f -notmatch '^(jwks|tokens)/[A-Za-z0-9._-]+$') { throw "Unexpected path '$f' in cases.json" }
                 $out = Join-Path $root $f
                 $null = New-Item -ItemType Directory -Path (Split-Path $out) -Force
-                Invoke-WebRequest "$raw/$f" -OutFile $out -ErrorAction Stop
+                Save-JwksSuiteFile -Uri "$raw/$f" -OutFile $out
             }
             Move-Item $tmpIndex $index -Force
         }
@@ -73,6 +73,22 @@ function Get-JwksTestCase {
             JwksFile   = Join-Path $Path $c.jwks
             TokenFile  = Join-Path $Path $c.token
             Suite      = $source
+        }
+    }
+}
+
+function Save-JwksSuiteFile {
+    # The suite is over 100 small files, and raw.githubusercontent.com sometimes answers 503 under
+    # load. Retry what can clear on its own (no response, 408, 429, 5xx); fail at once on the rest.
+    param([Parameter(Mandatory)][string]$Uri, [Parameter(Mandatory)][string]$OutFile, [int]$MaxAttempts = 5)
+    for ($attempt = 1; ; $attempt++) {
+        try { Invoke-WebRequest $Uri -OutFile $OutFile -TimeoutSec 30 -ErrorAction Stop; return }
+        catch [System.Net.Http.HttpRequestException], [System.OperationCanceledException] {
+            $status = if ($_.Exception -is [Microsoft.PowerShell.Commands.HttpResponseException]) { [int]$_.Exception.Response.StatusCode }
+            if ($attempt -ge $MaxAttempts -or ($status -and $status -notin 408, 429 -and $status -lt 500)) { throw }
+            $delay = [math]::Pow(2, $attempt - 1)
+            Write-Verbose "Download of '$Uri' failed ($($_.Exception.Message)); retrying in $delay s."
+            Start-Sleep -Seconds $delay
         }
     }
 }
