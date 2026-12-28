@@ -285,6 +285,8 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                                 '/accept/no-vary' { if ($full) { $text = $jwks.Replace(']}', ",$akp]}") } }
                                 '/accept/same' { $text = if ($full) { $jwks.Replace('"keys":[', '"keys": [ {"b":"x", "a": 1, "kid":"odd","kty":"NEW"}, ') } else { $jwks.Replace(']}', ",$odd]}") } }
                                 '/accept/rotating' { if ($full) { $text = $jwks.Replace('"kid":"k"', '"kid":"k2"').Replace('0vx7', '1vx7') } }
+                                '/accept/fewer' { if (-not $full) { $text = $jwks.Replace(']}', ',{"kty":"EC","kid":"ec1","crv":"P-256","x":"AA","y":"AA"}]}') } }
+                                '/accept/default-broken' { $text = if ($full) { $jwks.Replace(']}', ",$akp]}") } else { '<html>' } }
                                 '/accept/refuses' { if ($full) { $res.StatusCode = 406 } }
                                 '/accept/broken' { if ($full) { $text = '<html>' } }
                             }
@@ -415,6 +417,19 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
         $f = @(Test-JwksPublisher -Uri "$base/accept/no-vary" | Where-Object RuleId -eq 'JWKS018')
         $f | Should -HaveCount 2
         @($f | Where-Object Message -like '*Vary: Accept*') | Should -HaveCount 1
+    }
+    It 'reports key types missing from the application/jwks+json response, and the missing Vary: Accept' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/fewer" | Where-Object RuleId -eq 'JWKS018')
+        $f | Should -HaveCount 2
+        @($f | Where-Object Message -like '*do not get: ec1 (EC P-256).*') | Should -HaveCount 1
+        @($f | Where-Object Message -like '*Vary: Accept*') | Should -HaveCount 1
+    }
+    It 'records a failed comparison when the default response is not a key set' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/default-broken")
+        @($f | Where-Object RuleId -eq 'JWKS001') | Should -HaveCount 1
+        @($f | Where-Object { $_.RuleId -eq 'JWKS018' -and $_.Message -like 'Could not check*' }) | Should -HaveCount 1
+        $r = New-JwksPqcReport -Uri "$base/accept/default-broken" -OutputPath ([IO.Path]::GetTempPath()) -NoCompare -WhatIf
+        $r.IdentityProviders[0].FullSetError | Should -Not -BeNullOrEmpty
     }
     It 'ignores key order, member order and whitespace when comparing the two key sets' {
         (Test-JwksPublisher -Uri "$base/accept/same").RuleId | Should -Not -Contain 'JWKS018'
@@ -608,7 +623,8 @@ Describe 'New-JwksPqcReport' {
     It 'reports post-quantum keys that first appear for application/jwks+json clients as a high-impact change' {
         $snapshot = {
             param([hashtable]$Extra)
-            $idp = @{ Name = 'idp'; Status = 'OK'; KeyCount = 1; KeyTypes = @(); PublishedKeys = @(); Findings = @() } + $Extra
+            $idp = @{ Name = 'idp'; Status = 'OK'; KeyCount = 1; KeyTypes = @(); PublishedKeys = @(); Findings = @() }
+            foreach ($k in $Extra.Keys) { $idp[$k] = $Extra[$k] }
             [pscustomobject]@{ Status = 'Green'; Verifiers = @(); Applications = @(); IdentityProviders = @([pscustomobject]$idp) }
         }
         $compare = { param($p, $c) & (Get-Module JwksProbe) { param($p, $c) Compare-PqcReport -Previous $p -Current $c } $p $c }
@@ -617,12 +633,33 @@ Describe 'New-JwksPqcReport' {
         $some = & $snapshot @{ FullSetPostQuantumKeys = 1; FullSetError = $null; FullSetAddedKeys = @([pscustomobject]@{ Kid = 'pq1'; Label = 'AKP ML-DSA-65'; PostQuantum = $true }) }
         $failed = & $snapshot @{ FullSetPostQuantumKeys = 0; FullSetAddedKeys = @(); FullSetError = 'HTTP 406' }
         @(& $compare $old $none) | Should -HaveCount 0
-        foreach ($previous in $old, $none) {
-            $x = @(& $compare $previous $some)
+        $x = @(& $compare $none $some)
+        $x | Should -HaveCount 1
+        $x[0].Impact | Should -Be 'High'
+        $x[0].Change | Should -BeLike 'Now gives post-quantum keys (AKP ML-DSA-65)*'
+
+        # Another type joining the first is news too; the type already known is not repeated.
+        $key = { param($Label) [pscustomobject]@{ Kid = $Label; Label = $Label; PostQuantum = $true } }
+        $both = & $snapshot @{ FullSetPostQuantumKeys = 2; FullSetError = $null; FullSetAddedKeys = @((& $key 'AKP ML-DSA-65'), (& $key 'AKP ML-DSA-87')) }
+        $x = @(& $compare $some $both)
+        $x | Should -HaveCount 1
+        $x[0].Impact | Should -Be 'High'
+        $x[0].Change | Should -BeLike 'Now gives post-quantum keys (AKP ML-DSA-87)*'
+        @(& $compare $both $some)[0].Change | Should -BeLike 'No longer gives extra post-quantum keys (AKP ML-DSA-87)*'
+
+        # Nothing to compare with last time: report the keys, but do not claim they are new.
+        foreach ($case in @{ Previous = $old; Impact = 'High' }, @{ Previous = $failed; Impact = 'Medium' }) {
+            $x = @(& $compare $case.Previous $some)
             $x | Should -HaveCount 1
-            $x[0].Impact | Should -Be 'High'
-            $x[0].Change | Should -BeLike 'Now gives post-quantum keys (AKP ML-DSA-65)*'
+            $x[0].Impact | Should -Be $case.Impact
+            $x[0].Change | Should -BeLike 'Gives post-quantum keys (AKP ML-DSA-65)*may not be new*'
         }
+
+        # Keys that move into the default set are published to everyone, not withdrawn.
+        $published = & $snapshot @{ FullSetPostQuantumKeys = 0; FullSetAddedKeys = @(); FullSetError = $null; KeyTypes = @([pscustomobject]@{ Label = 'AKP ML-DSA-65'; Total = 1 }) }
+        $x = @(& $compare $some $published)
+        @($x | Where-Object Change -like 'Started publishing post-quantum keys*') | Should -HaveCount 1
+        @($x | Where-Object Change -like 'No longer gives*') | Should -HaveCount 0
         @(& $compare $some $some) | Should -HaveCount 0
         @(& $compare $some $none)[0].Change | Should -BeLike 'No longer gives extra*'
         @(& $compare $some $failed) | Should -HaveCount 0   # a failed check is not evidence of removal

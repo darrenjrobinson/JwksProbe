@@ -199,15 +199,15 @@ function Resolve-JwksSource {
 
 function Compare-JwksFullSet {
     <#
-        Finds key types served only to clients that send Accept: application/jwks+json. Returns $null
-        when there was no second response. Key types are compared, not individual keys: during a
+        Finds key types that clients sending Accept: application/jwks+json get and others do not (Added),
+        and the reverse (Missing). Returns $null when there was no second request. Key types are compared, not individual keys: during a
         rotation, or when a provider's servers are briefly out of step, two requests can return
         different keys of the same type whatever the Accept header (seen on Entra, December 2026).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Source)
 
-    $failed = { param($Message) [pscustomobject]@{ Error = $Message; Added = @(); VariesOnAccept = $false } }
+    $failed = { param($Message) [pscustomobject]@{ Error = $Message; Added = @(); Missing = @(); VariesOnAccept = $false } }
     if ($Source.FullSetError) { return & $failed $Source.FullSetError }
     if ($null -eq $Source.FullSetJson) { return }
 
@@ -222,15 +222,18 @@ function Compare-JwksFullSet {
     # An AKP key's type is only complete with its alg, and an EC or OKP key's with its crv.
     $kind = { param($Info) "$($Info.Kty)|$($Info.Crv)|$(if ($Info.Kty -ceq 'AKP') { $Info.Alg })" }
 
-    # A malformed default set is reported as JWKS001; there is nothing to compare it with.
-    try { $default = @(& $read $Source.Json) } catch { return }
+    # A malformed default set is also reported as JWKS001. It must count as a failed comparison here, or
+    # the report would take the absence of extra keys as their removal.
+    try { $default = @(& $read $Source.Json) } catch { return & $failed "The default response is not a key set: $($_.Exception.Message)" }
     try { $full = @(& $read $Source.FullSetJson) } catch { return & $failed $_.Exception.Message }
 
     $defaultKinds = @($default | ForEach-Object { & $kind $_ })
+    $fullKinds = @($full | ForEach-Object { & $kind $_ })
     $varies = { param($Vary) [bool](@($Vary | Where-Object { $_ -in 'Accept', '*' }).Count) }
     [pscustomobject]@{
         Error          = $null
         Added          = @($full | Where-Object { $defaultKinds -cnotcontains (& $kind $_) })
+        Missing        = @($default | Where-Object { $fullKinds -cnotcontains (& $kind $_) })
         VariesOnAccept = (& $varies $Source.Vary) -and (& $varies $Source.FullSetVary)
     }
 }

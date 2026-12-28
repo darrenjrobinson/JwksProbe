@@ -508,11 +508,21 @@ function Compare-PqcReport {
         if ($c.KeysUri -and -not $p.KeysUri) { & $change 'Medium' 'Identity provider' $n "Started advertising a second key set (keys_uri: $($c.KeysUri)). Keys for new algorithms, including post-quantum keys, may now be published there." }
         elseif ($p.KeysUri -and -not $c.KeysUri) { & $change 'Low' 'Identity provider' $n 'No longer advertises a second key set (keys_uri).' }
         elseif ($c.KeysUri -and $p.KeysUri -cne $c.KeysUri) { & $change 'Low' 'Identity provider' $n "Second key set (keys_uri) moved to $($c.KeysUri)." }
-        if ($c.FullSetPostQuantumKeys -and -not $p.FullSetPostQuantumKeys) {
-            $labels = @($c.FullSetAddedKeys | Where-Object PostQuantum | ForEach-Object { $_.Label } | Sort-Object -Unique) -join ', '
-            & $change 'High' 'Identity provider' $n "Now gives post-quantum keys ($labels) to clients that send Accept: $($script:FullSetMediaType). Apps that do not send it still get a key set without them."
+        # Post-quantum key types given only to clients that send application/jwks+json. A failed check says
+        # nothing about removal, and without a previous check the keys may not be new.
+        $onRequest = { param($x) @($x.FullSetAddedKeys | Where-Object PostQuantum | ForEach-Object { $_.Label } | Sort-Object -Unique) }
+        $pReq = @(& $onRequest $p)
+        $cReq = @(& $onRequest $c)
+        $newReq = @($cReq | Where-Object { $pReq -cnotcontains $_ }) -join ', '
+        $checkedBefore = $p.PSObject.Properties['FullSetError'] -and -not $p.FullSetError
+        if ($newReq) {
+            $tail = "to clients that send Accept: $($script:FullSetMediaType). Apps that do not send it still get a key set without them."
+            if ($checkedBefore) { & $change 'High' 'Identity provider' $n "Now gives post-quantum keys ($newReq) $tail" }
+            else { & $change $(if ($p.FullSetError) { 'Medium' } else { 'High' }) 'Identity provider' $n "Gives post-quantum keys ($newReq) $tail The previous report could not check this, so they may not be new." }
         }
-        elseif ($p.FullSetPostQuantumKeys -and -not $c.FullSetPostQuantumKeys -and -not $c.FullSetError) { & $change 'Low' 'Identity provider' $n "No longer gives extra post-quantum keys to clients that send Accept: $($script:FullSetMediaType)." }
+        $published = @($c.KeyTypes | ForEach-Object { $_.Label })
+        $goneReq = @($pReq | Where-Object { $cReq -cnotcontains $_ -and $published -cnotcontains $_ }) -join ', '
+        if ($goneReq -and -not $c.FullSetError) { & $change 'Low' 'Identity provider' $n "No longer gives extra post-quantum keys ($goneReq) to clients that send Accept: $($script:FullSetMediaType)." }
         $pLabels = @($p.KeyTypes | ForEach-Object { $_.Label })
         $cLabels = @($c.KeyTypes | ForEach-Object { $_.Label })
         foreach ($l in $cLabels | Where-Object { $pLabels -cnotcontains $_ }) {

@@ -24,8 +24,8 @@ function Test-JwksPublisher {
           JWKS015 Error     JWKS fetched over plain HTTP
           JWKS016 Info      Unexpected Content-Type, no Cache-Control, redirect, or jwks_uri on another host
           JWKS017 Info      Discovery document advertises a second key set (keys_uri) that was not checked
-          JWKS018 Info      Clients that send Accept: application/jwks+json get extra key types, or
-                            that could not be checked (draft-campbell-accept-jwks)
+          JWKS018 Info      Clients that send Accept: application/jwks+json get different key types,
+                            or that could not be checked (draft-campbell-accept-jwks)
 
         For an HTTP source the JWKS is requested twice: once as existing apps request it, which every
         other rule checks, and once naming application/jwks+json, for JWKS018 only.
@@ -93,9 +93,10 @@ function Get-JwksLintFinding {
     $diff = Compare-JwksFullSet -Source $src
     $draft = 'draft-campbell-accept-jwks-00 section 3.3'
     if ($diff.Error) { & $add 'JWKS018' 'Info' $null "Could not check whether clients that send Accept: $($script:FullSetMediaType) get extra key types: $($diff.Error)" $draft }
-    elseif ($diff.Added.Count) {
-        $list = @($diff.Added | ForEach-Object { "$(if ($_.Kid) { $_.Kid } else { '(no kid)' }) ($(Get-PqcKeyLabel $_))" }) -join ', '
-        & $add 'JWKS018' 'Info' $null "Clients that send Accept: $($script:FullSetMediaType) get extra key types: $list. Apps that do not send it are unaffected. These keys were not checked by the other rules." $draft
+    elseif ($diff.Added.Count -or $diff.Missing.Count) {
+        $list = { param($Keys) @($Keys | ForEach-Object { "$(if ($_.Kid) { $_.Kid } else { '(no kid)' }) ($(Get-PqcKeyLabel $_))" }) -join ', ' }
+        if ($diff.Added.Count) { & $add 'JWKS018' 'Info' $null "Clients that send Accept: $($script:FullSetMediaType) get extra key types: $(& $list $diff.Added). Apps that do not send it are unaffected. These keys were not checked by the other rules." $draft }
+        if ($diff.Missing.Count) { & $add 'JWKS018' 'Info' $null "There are key types that clients sending Accept: $($script:FullSetMediaType) do not get: $(& $list $diff.Missing). The draft expects them to receive the complete key set." $draft }
         if (-not $diff.VariesOnAccept) { & $add 'JWKS018' 'Info' $null 'The key set differs by Accept header but the responses do not both include Vary: Accept, so a shared cache could give one kind of client the other kind''s keys.' $draft }
     }
 
