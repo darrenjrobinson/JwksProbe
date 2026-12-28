@@ -18,7 +18,7 @@
             Tags         = @('JWT', 'JWKS', 'JWK', 'JOSE', 'OIDC', 'OAuth', 'EntraID', 'Identity', 'PostQuantum', 'PQC', 'MLDSA', 'EnterpriseApplications', 'AzureAD', 'Security', 'RFC7517')
             LicenseUri   = 'https://github.com/darrenjrobinson/JwksProbe/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/darrenjrobinson/JwksProbe'
-            ReleaseNotes = 'New-JwksPqcReport: weekly post-quantum readiness report. New rules JWKS017 (second key set advertised in discovery) and JWKS018 (different keys for clients that send Accept: application/jwks+json). Time and size limits on JWKS fetches. HPKE algorithms accepted; unknown AKP algorithms reported as Info. Full list: https://github.com/darrenjrobinson/JwksProbe/blob/main/CHANGELOG.md'
+            ReleaseNotes = 'New-JwksPqcReport: weekly post-quantum readiness report. New rules JWKS017 (second key set advertised in discovery) and JWKS018 (extra key types for clients that send Accept: application/jwks+json). Time and size limits on JWKS fetches. HPKE algorithms accepted; unknown AKP algorithms reported as Info. Full list: https://github.com/darrenjrobinson/JwksProbe/blob/main/CHANGELOG.md'
         }
     }
 }

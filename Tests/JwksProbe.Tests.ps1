@@ -247,6 +247,7 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                                 '/accept/differs' { $res.AddHeader('Vary', 'Accept-Encoding, accept'); if ($full) { $text = $jwks.Replace(']}', ",$akp]}") } }
                                 '/accept/no-vary' { if ($full) { $text = $jwks.Replace(']}', ",$akp]}") } }
                                 '/accept/same' { $text = if ($full) { $jwks.Replace('"keys":[', '"keys": [ {"b":"x", "a": 1, "kid":"odd","kty":"NEW"}, ') } else { $jwks.Replace(']}', ",$odd]}") } }
+                                '/accept/rotating' { if ($full) { $text = $jwks.Replace('"kid":"k"', '"kid":"k2"').Replace('0vx7', '1vx7') } }
                                 '/accept/refuses' { if ($full) { $res.StatusCode = 406 } }
                                 '/accept/broken' { if ($full) { $text = '<html>' } }
                             }
@@ -363,7 +364,7 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
         $f = @($all | Where-Object RuleId -eq 'JWKS018')
         $f | Should -HaveCount 1
         $f[0].Severity | Should -Be 'Info'
-        $f[0].Message | Should -BeLike '*Added: pq1 (AKP ML-DSA-65).*'
+        $f[0].Message | Should -BeLike '*extra key types: pq1 (AKP ML-DSA-65).*'
         $all.RuleId | Should -Not -Contain 'JWKS013'   # the default key set, which the other rules check, has no AKP key
     }
     It 'also reports a missing Vary: Accept when the key sets differ' {
@@ -373,6 +374,9 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
     }
     It 'ignores key order, member order and whitespace when comparing the two key sets' {
         (Test-JwksPublisher -Uri "$base/accept/same").RuleId | Should -Not -Contain 'JWKS018'
+    }
+    It 'does not mistake a key rotation between the two requests for an Accept difference' {
+        (Test-JwksPublisher -Uri "$base/accept/rotating").RuleId | Should -Not -Contain 'JWKS018'
     }
     It 'keeps the main result when the second request fails (<_>)' -ForEach 'refuses', 'broken' {
         $f = @(Test-JwksPublisher -Uri "$base/accept/$_")

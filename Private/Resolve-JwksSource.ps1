@@ -199,15 +199,17 @@ function Resolve-JwksSource {
 
 function Compare-JwksFullSet {
     <#
-        Compares the key set existing clients receive with the one served to clients that send
-        Accept: application/jwks+json. Returns $null when there was no second response. Keys are
-        compared, not text, so formatting and order do not matter.
+        Finds key types served only to clients that send Accept: application/jwks+json. Returns $null
+        when there was no second response. Key types are compared, not individual keys: during a
+        rotation, or when a provider's servers are briefly out of step, two requests can return
+        different keys of the same type whatever the Accept header (seen on Entra, December 2026).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Source)
 
-    if ($Source.FullSetError) { return [pscustomobject]@{ Error = $Source.FullSetError; Added = @(); RemovedCount = 0; VariesOnAccept = $false } }
-    if (-not $Source.FullSetJson) { return }
+    $failed = { param($Message) [pscustomobject]@{ Error = $Message; Added = @(); VariesOnAccept = $false } }
+    if ($Source.FullSetError) { return & $failed $Source.FullSetError }
+    if ($null -eq $Source.FullSetJson) { return }
 
     $read = {
         param($Json)
@@ -215,31 +217,20 @@ function Compare-JwksFullSet {
         $keys = if ($root.ValueKind -eq 'Object') { Get-JsonMember $root 'keys' }
         if ($null -eq $keys -or $keys.ValueKind -ne 'Array') { throw 'The response has no "keys" array.' }
         $i = 0
-        foreach ($k in $keys.EnumerateArray()) {
-            $info = Get-JwkInfo -Jwk $k -Index $i -Source $Source.Source
-            $i++
-            # The thumbprint covers the key material of known types. Otherwise use every member, sorted.
-            $material = $info.Thumbprint
-            if (-not $material) {
-                $material = if ($k.ValueKind -eq 'Object') {
-                    @($k.EnumerateObject() | Sort-Object Name -CaseSensitive | ForEach-Object { '{0}={1}' -f $_.Name, [System.Text.Json.JsonSerializer]::Serialize($_.Value, [System.Text.Json.JsonElement]) }) -join '&'
-                }
-                else { $k.GetRawText() }
-            }
-            [pscustomobject]@{ Id = "$($info.Kid)|$($info.Kty)|$($info.Alg)|$material"; Info = $info }
-        }
+        foreach ($k in $keys.EnumerateArray()) { Get-JwkInfo -Jwk $k -Index $i -Source $Source.Source; $i++ }
     }
+    # An AKP key's type is only complete with its alg, and an EC or OKP key's with its crv.
+    $kind = { param($Info) "$($Info.Kty)|$($Info.Crv)|$(if ($Info.Kty -ceq 'AKP') { $Info.Alg })" }
+
     # A malformed default set is reported as JWKS001; there is nothing to compare it with.
     try { $default = @(& $read $Source.Json) } catch { return }
-    try { $full = @(& $read $Source.FullSetJson) }
-    catch { return [pscustomobject]@{ Error = $_.Exception.Message; Added = @(); RemovedCount = 0; VariesOnAccept = $false } }
+    try { $full = @(& $read $Source.FullSetJson) } catch { return & $failed $_.Exception.Message }
 
-    $defaultIds = @($default.Id); $fullIds = @($full.Id)
+    $defaultKinds = @($default | ForEach-Object { & $kind $_ })
     $varies = { param($Vary) [bool](@($Vary | Where-Object { $_ -in 'Accept', '*' }).Count) }
     [pscustomobject]@{
         Error          = $null
-        Added          = @($full | Where-Object { $defaultIds -cnotcontains $_.Id } | ForEach-Object { $_.Info })
-        RemovedCount   = @($default | Where-Object { $fullIds -cnotcontains $_.Id }).Count
+        Added          = @($full | Where-Object { $defaultKinds -cnotcontains (& $kind $_) })
         VariesOnAccept = (& $varies $Source.Vary) -and (& $varies $Source.FullSetVary)
     }
 }

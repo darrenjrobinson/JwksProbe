@@ -204,7 +204,7 @@ Entra already publishes two non-registered members (`issuer`, `cloud_instance_na
 | JWKS015 | Error | JWKS fetched over plain HTTP |
 | JWKS016 | Info | Unexpected Content-Type, no Cache-Control, a redirected `jwks_uri`, or a `jwks_uri` on a different host from the issuer |
 | JWKS017 | Info | The discovery document advertises a second key set (`keys_uri`) that was not checked |
-| JWKS018 | Info | Clients that send `Accept: application/jwks+json` get different keys, those responses lack `Vary: Accept`, or the comparison failed |
+| JWKS018 | Info | Clients that send `Accept: application/jwks+json` get key types that other clients don't, those responses lack `Vary: Accept`, or the comparison failed |
 
 ## Roadmap
 
@@ -241,7 +241,7 @@ To include the second key set, point `Test-JwksPublisher -Uri` or `New-JwksPqcRe
 
 For keys that depend on the `Accept` header, `Test-JwksPublisher` and `New-JwksPqcReport` request `jwks_uri` twice: once the way existing apps do, and once naming `application/jwks+json`.
 
-- `Test-JwksPublisher` reports any difference as a JWKS018 Info finding. The other rules check only the key set existing apps receive.
+- `Test-JwksPublisher` reports key types found only in the second response as a JWKS018 Info finding. It ignores different keys of the same type, which a key rotation can cause. The other rules check only the key set existing apps receive.
 - `New-JwksPqcReport` shows post-quantum keys found only in the second response as "on request", and lists their first appearance as a High-impact change. They don't change the overall status, because existing apps don't receive them.
 
 ## About the test suite
