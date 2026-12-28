@@ -13,6 +13,10 @@ $script:PrivateJwkMembers = @('d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k', 'priv
 
 $script:KnownKty = @('RSA', 'EC', 'OKP', 'oct', 'AKP')
 
+# OpenID provider metadata member that locates a second key set for new algorithms (OSKAN draft 00,
+# section 3.1). The draft calls the name a placeholder, so it is defined once here.
+$script:SecondKeySetMember = 'keys_uri'
+
 $script:RequiredJwkMembers = @{
     RSA = @('n', 'e')
     EC  = @('crv', 'x', 'y')
@@ -44,9 +48,11 @@ $script:AlgByKty = @{
     OKP = @('EdDSA', 'Ed25519', 'Ed448', 'ECDH-ES', 'ECDH-ES+A128KW', 'ECDH-ES+A192KW', 'ECDH-ES+A256KW',
         'HPKE-3', 'HPKE-4', 'HPKE-5', 'HPKE-6', 'HPKE-3-KE', 'HPKE-5-KE')
     oct = @('HS256', 'HS384', 'HS512', 'A128KW', 'A192KW', 'A256KW', 'dir', 'A128GCMKW', 'A192GCMKW', 'A256GCMKW')
+    # AKP: ML-DSA-44/65/87 are registered (RFC 9964). The composites are the five combinations in
+    # draft-ietf-jose-pq-composite-sigs (ML-DSA-65-Ed25519 and ML-DSA-87-Ed448 were dropped from it
+    # in November 2026). An AKP alg outside this list is reported as Info, not as an error.
     AKP = @('ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87',
-        'ML-DSA-44-ES256', 'ML-DSA-65-ES256', 'ML-DSA-65-ES384', 'ML-DSA-87-ES384',
-        'ML-DSA-44-Ed25519', 'ML-DSA-65-Ed25519', 'ML-DSA-87-Ed448')
+        'ML-DSA-44-ES256', 'ML-DSA-65-ES256', 'ML-DSA-65-ES384', 'ML-DSA-87-ES384', 'ML-DSA-44-Ed25519')
 }
 
 $script:EcCurveForAlg = @{ ES256 = 'P-256'; ES384 = 'P-384'; ES512 = 'P-521'; ES256K = 'secp256k1' }

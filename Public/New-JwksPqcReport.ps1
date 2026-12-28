@@ -8,7 +8,10 @@ function New-JwksPqcReport {
 
           1. Fetches the JWKS of every identity provider given (-TenantId, -Issuer, -Uri, -Path) once,
              decodes the keys and lints them. It records whether post-quantum (AKP / ML-DSA) keys are
-             published yet, and any key types relying parties may not understand.
+             published yet, and any key types relying parties may not understand. If a provider's
+             discovery document advertises a second key set (keys_uri, OSKAN draft), the report says
+             so and is Amber until that URL is also given with -Uri: post-quantum keys may be
+             published there and not at jwks_uri.
           2. Runs the jwt-ossification-tests suite against each -Verifier, and/or summarises results you
              pass in with -OssificationResult (from Test-JwksOssification -ScriptBlock / -Command).
              A verifier is PQC-ready when it was run against every post-quantum (A*) case in the suite
@@ -118,6 +121,24 @@ function New-JwksPqcReport {
         $params = $s.Params
         Get-PqcIssuerAssessment -Name $s.Name -Kind $s.Kind -Params $params
     }
+    # A provider may advertise a second key set for new algorithms (keys_uri, OSKAN draft). It counts
+    # as assessed only when that URL is itself one of the sources in this run (given with -Uri) and
+    # returned a key set. A redirected source matches by the URL given and by the one it ended at.
+    $normalizeUri = { param($u) $x = $null; if ([Uri]::TryCreate([string]$u, [UriKind]::Absolute, [ref]$x)) { $x.AbsoluteUri } else { [string]$u } }
+    $assessedUris = @(foreach ($i in $issuers) {
+            if ($i.Status -ne 'OK' -or @($i.Findings | Where-Object RuleId -eq 'JWKS001').Count) { continue }
+            if ($i.JwksUri) { & $normalizeUri $i.JwksUri }
+            if ($i.Kind -eq 'JwksUri') { & $normalizeUri $i.Name }
+        })
+    $givenUris = @(foreach ($u in $Uri) { & $normalizeUri $u })
+    foreach ($i in $issuers) {
+        if (-not $i.KeysUri) { continue }
+        $i.KeysUriAssessed = $assessedUris -ccontains (& $normalizeUri $i.KeysUri)
+        if ($i.KeysUriAssessed) {
+            # The rule checks one source at a time, so its message says the second key set was not checked.
+            foreach ($f in $i.Findings | Where-Object RuleId -eq 'JWKS017') { $f.Message = "Discovery document advertises a second key set: $($script:SecondKeySetMember) '$($i.KeysUri)'. It is assessed separately in this report." }
+        }
+    }
 
     # 2. Verifiers
     $verifiers = [System.Collections.Generic.List[psobject]]::new()
@@ -167,6 +188,7 @@ function New-JwksPqcReport {
         if ($i.Status -ne 'OK') { & $addReason 'Amber' "Could not assess '$($i.Name)': $($i.Error)"; continue }
         if ($i.FindingCounts.Critical) { & $addReason 'Red' "'$($i.Name)' publishes private or symmetric key material ($($i.FindingCounts.Critical) critical finding(s)). Treat as a security incident." }
         if ($i.FindingCounts.Error) { & $addReason 'Amber' "'$($i.Name)' has $($i.FindingCounts.Error) JWKS error finding(s)." }
+        if ($i.KeysUri -and -not $i.KeysUriAssessed) { & $addReason 'Amber' "'$($i.Name)' advertises a second key set (keys_uri) that this report did not assess: $($i.KeysUri). Keys for new algorithms, including post-quantum keys, may be published there and not at jwks_uri. $(if ($givenUris -ccontains (& $normalizeUri $i.KeysUri)) { 'It was given with -Uri but could not be read as a key set.' } else { 'Add it with -Uri.' })" }
     }
     $status = if ($reasons | Where-Object Level -eq 'Red') { 'Red' } elseif ($reasons.Count) { 'Amber' } else { 'Green' }
 
@@ -244,6 +266,8 @@ function Get-PqcIssuerAssessment {
         Name               = $Name
         Kind               = $Kind
         JwksUri            = $null
+        KeysUri            = $null
+        KeysUriAssessed    = $false
         Status             = 'OK'
         Error              = $null
         KeyCount           = 0
@@ -258,6 +282,7 @@ function Get-PqcIssuerAssessment {
     try {
         $src = Resolve-JwksSource @Params -ErrorAction Stop
         $a.JwksUri = if ($src.FinalUri) { $src.FinalUri } elseif ($src.JwksUri) { $src.JwksUri } else { $src.Source }
+        $a.KeysUri = $src.KeysUri
         $rank = @{ Info = 0; Warning = 1; Error = 2; Critical = 3 }
         $findings = @(Get-JwksLintFinding -Source $src | Sort-Object { - $rank[$_.Severity] }, RuleId)
         $a.Findings = @($findings | ForEach-Object { [pscustomobject][ordered]@{ RuleId = $_.RuleId; Severity = $_.Severity; Kid = $_.Kid; Message = $_.Message } })
@@ -468,6 +493,9 @@ function Compare-PqcReport {
         $p = $prevI[$n]
         if ($p.Status -ne $c.Status) { & $change 'Medium' 'Identity provider' $n "Status changed from $($p.Status) to $($c.Status)." }
         if ($c.Status -ne 'OK' -or $p.Status -ne 'OK') { continue }
+        if ($c.KeysUri -and -not $p.KeysUri) { & $change 'Medium' 'Identity provider' $n "Started advertising a second key set (keys_uri: $($c.KeysUri)). Keys for new algorithms, including post-quantum keys, may now be published there." }
+        elseif ($p.KeysUri -and -not $c.KeysUri) { & $change 'Low' 'Identity provider' $n 'No longer advertises a second key set (keys_uri).' }
+        elseif ($c.KeysUri -and $p.KeysUri -cne $c.KeysUri) { & $change 'Low' 'Identity provider' $n "Second key set (keys_uri) moved to $($c.KeysUri)." }
         $pLabels = @($p.KeyTypes | ForEach-Object { $_.Label })
         $cLabels = @($c.KeyTypes | ForEach-Object { $_.Label })
         foreach ($l in $cLabels | Where-Object { $pLabels -cnotcontains $_ }) {
@@ -616,7 +644,12 @@ code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-b
             $fc = $i.FindingCounts
             $fText = @(foreach ($sev in 'Critical', 'Error', 'Warning', 'Info') { if ($fc[$sev]) { "$($fc[$sev]) $sev" } }) -join ', '
             $err = if ($i.Error) { '<br>' + (& $pill $i.Error 'Amber') }
-            & $w "<tr><td><strong>$(& $e $i.Name)</strong><br><code>$(& $e $i.JwksUri)</code>$err</td><td>$st</td><td>$($i.KeyCount)</td><td>$types</td><td>$pq</td><td>$(& $e $fText)</td><td class=`"nowrap`">$(& $e (& $date $i.EarliestCertExpiry))</td></tr>"
+            $second = ''
+            if ($i.KeysUri) {
+                $assessed = if ($i.KeysUriAssessed) { '<span class="muted">assessed in this report</span>' } else { & $pill 'Not assessed' 'Amber' }
+                $second = '<br><span class="muted">Second key set (keys_uri):</span> <code>' + (& $e $i.KeysUri) + '</code> ' + $assessed
+            }
+            & $w "<tr><td><strong>$(& $e $i.Name)</strong><br><code>$(& $e $i.JwksUri)</code>$second$err</td><td>$st</td><td>$($i.KeyCount)</td><td>$types</td><td>$pq</td><td>$(& $e $fText)</td><td class=`"nowrap`">$(& $e (& $date $i.EarliestCertExpiry))</td></tr>"
         }
         & $w '</table>'
         foreach ($i in $Report.IdentityProviders | Where-Object { $_.Findings.Count }) {
@@ -668,7 +701,7 @@ code { font-family:Consolas, "SFMono-Regular", monospace; font-size:12px; word-b
 
     & $w @"
 <h2>About this report</h2>
-<p>Post-quantum signature keys (ML-DSA, JOSE key type <code>AKP</code>, RFC 9964) will be added to the key sets that identity providers already publish. RFC 7517 section 5 requires relying parties to ignore keys they do not understand. A relying party that instead rejects the whole key set is <strong>ossified</strong>: when its identity provider publishes a post-quantum key, every sign-in fails, even though tokens are still signed with the same classical keys.</p>
+<p>Post-quantum signature keys (ML-DSA, JOSE key type <code>AKP</code>, RFC 9964) will be added to the key sets that identity providers already publish. RFC 7517 section 5 says relying parties should ignore keys of a type they do not understand. A relying party that instead rejects the whole key set is <strong>ossified</strong>: when its identity provider publishes a post-quantum key, every sign-in fails, even though tokens are still signed with the same classical keys.</p>
 <ul>
 <li><strong>Ossified</strong>: the verifier rejected a token it should have accepted.</li>
 <li><strong>Unsafe</strong>: the verifier accepted a token an RFC-compliant verifier rejects. These are often policy laxity rather than forgery; review each case.</li>

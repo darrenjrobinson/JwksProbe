@@ -18,13 +18,16 @@ function Test-JwksPublisher {
           JWKS010 Error     x5c leaf certificate does not match the key, or x5t / x5t#S256 mismatch
           JWKS011 Warning   x5c leaf certificate expired or not yet valid
           JWKS012 Info      Extension (non-registered) members present
-          JWKS013 Info      Key types relying parties may not understand (AKP, OKP, unknown)
+          JWKS013 Info      Key types relying parties may not understand (AKP, OKP, unknown), and
+                            AKP algorithms that are not registered yet
           JWKS014 Warning   kty uses wrong case
           JWKS015 Error     JWKS fetched over plain HTTP
           JWKS016 Info      Unexpected Content-Type, no Cache-Control, redirect, or jwks_uri on another host
+          JWKS017 Info      Discovery document advertises a second key set (keys_uri) that was not checked
 
-        Info findings JWKS012/013 are not errors: RFC 7517 says relying parties must ignore them.
-        They mark exactly where a non-compliant relying party would break; pair them with
+        Info findings JWKS012/013 are not errors: RFC 7517 says relying parties must ignore members
+        they do not understand (section 4) and should ignore key types they do not understand
+        (section 5). They mark exactly where a relying party that does neither would break; pair them with
         Test-JwksOssification to find out whether yours does.
     .PARAMETER MinimumSeverity
         Drop findings below this severity.
@@ -78,6 +81,9 @@ function Get-JwksLintFinding {
         $ct = ($src.ContentType -split ';')[0].Trim()
         if ($ct -notin 'application/json', 'application/jwk-set+json') { & $add 'JWKS016' 'Info' $null "Content-Type is '$($src.ContentType)'; expected application/json or application/jwk-set+json." 'RFC 7517 section 8.5.1' }
         if (-not $src.CacheControl) { & $add 'JWKS016' 'Info' $null 'No Cache-Control header; relying parties cannot tell how long to cache keys, which affects rotation.' 'OpenID Connect Core section 10.1.1' }
+    }
+    if ($src.KeysUri) {
+        & $add 'JWKS017' 'Info' $null "Discovery document advertises a second key set: $($script:SecondKeySetMember) '$($src.KeysUri)'. It was not checked. Keys for new algorithms, including post-quantum keys, may be published there and not at jwks_uri; check it with -Uri." 'OpenID OSKAN draft 00 section 3.1'
     }
 
     $root = $null
@@ -134,7 +140,14 @@ function Get-JwksLintFinding {
             if ($kty -ceq 'RSA' -and $info.KeySize -and $info.KeySize -lt 2048) { & $add 'JWKS005' 'Error' $id "RSA modulus is $($info.KeySize) bits; at least 2048 required." 'RFC 7518 section 3.3' }
 
             if ($info.Alg -and $info.Alg -ne '<invalid>' -and $script:AlgByKty.ContainsKey($kty) -and $script:KnownKty -ccontains $kty) {
-                if ($script:AlgByKty[$kty] -cnotcontains $info.Alg) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' is not valid for kty '$kty'." 'RFC 7518 section 3.1' }
+                if ($script:AlgByKty[$kty] -cnotcontains $info.Alg) {
+                    # AKP exists to take new algorithms (SLH-DSA and FN-DSA are still drafts), so an alg this
+                    # version does not know is expected there, not a publisher mistake. An alg that belongs to
+                    # another key type (RS256 on an AKP key) still is one.
+                    $otherKty = @($script:AlgByKty.Keys | Where-Object { $script:AlgByKty[$_] -ccontains $info.Alg })
+                    if ($kty -ceq 'AKP' -and -not $otherKty.Count) { & $add 'JWKS013' 'Info' $id "alg '$($info.Alg)' is not an AKP algorithm this version knows. Only ML-DSA-44, ML-DSA-65 and ML-DSA-87 are registered so far; it may come from a draft." 'RFC 9964' }
+                    else { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' is not valid for kty '$kty'." 'RFC 7518 section 3.1' }
+                }
                 elseif ($kty -ceq 'EC' -and $script:EcCurveForAlg.ContainsKey($info.Alg) -and $info.Crv -cne $script:EcCurveForAlg[$info.Alg]) { & $add 'JWKS006' 'Error' $id "alg '$($info.Alg)' requires crv '$($script:EcCurveForAlg[$info.Alg])', key declares '$($info.Crv)'." 'RFC 7518 section 3.4' }
             }
 

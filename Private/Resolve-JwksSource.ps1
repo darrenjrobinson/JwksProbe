@@ -124,6 +124,7 @@ function Resolve-JwksSource {
         CacheControl = $null
         StatusCode  = $null
         Discovery   = $null
+        KeysUri     = $null
     }
 
     if ($Json) {
@@ -151,6 +152,10 @@ function Resolve-JwksSource {
         if (-not $doc.jwks_uri) { throw "OpenID configuration at '$discoveryUri' has no jwks_uri." }
         $result.JwksUriHostDiffers = Assert-JwksUri -JwksUri $doc.jwks_uri -Issuer $Issuer
         $result.Discovery = $doc
+        # A second key set for new algorithms (OSKAN draft). Recorded so callers can report it;
+        # it is untrusted input and is never fetched from here.
+        $second = $doc.($script:SecondKeySetMember)
+        if ($second -is [string] -and $second.Trim()) { $result.KeysUri = $second.Trim() }
         $Uri = $doc.jwks_uri
     }
 

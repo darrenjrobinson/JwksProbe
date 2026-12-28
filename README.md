@@ -30,6 +30,12 @@ Microsoft is explicit that this key set will change. From [Signing key rollover 
 
 Post-quantum cryptography (PQC) is that kind of change. When a new key type appears in the Entra JWKS, an RFC-compliant app skips it and carries on. An ossified app throws on the unfamiliar key, rejects the *whole* set, and can no longer validate any token, including tokens signed with the RSA keys it used yesterday. With a multi-tenant SaaS app, every customer tenant fails at once. Microsoft's own [PQC readiness guidance](https://learn.microsoft.com/security/saf/foundations/post-quantum-cryptography-readiness) tells organisations to prioritise identity and control planes and to track vendor timelines. Your Enterprise App inventory sits right in that blast radius.
 
+This is not hypothetical. The OpenID Foundation's [Post-Quantum OpenID Connect](https://openid.net/post-quantum-openid-connect/) guidance describes the same failure in JWT libraries that meet an `AKP` key:
+
+> The bug is that the library throws an error and fails the entire JWKS.
+
+Libraries are being fixed for it now. As of 29 December 2026, [firebase/php-jwt](https://github.com/googleapis/php-jwt), one of the most widely used PHP JWT libraries, has a fix in [v7.3.1](https://github.com/googleapis/php-jwt/releases/tag/v7.3.1) (16 December), and fixes are open for [cisco/node-jose](https://github.com/cisco/node-jose/pull/446) and the Rust [biscuit](https://github.com/lawliet89/biscuit/pull/332) library. The OpenID working group tracks the wider transition in [openid/connect#2153](https://github.com/openid/connect/issues/2153). An app in your tenant may be running a version from before its library's fix.
+
 What JwksProbe gives an Entra admin or app owner:
 
 - **What Entra publishes today.** `Test-JwksPublisher -TenantId` and `Get-JwksKey -TenantId` show the keys, key types, certificate expiry and extension members of your tenant's JWKS (Global, USGov and China clouds).
@@ -41,7 +47,7 @@ What JwksProbe gives an Entra admin or app owner:
 | --- | --- | --- |
 | OIDC / OAuth 2.0 SSO (gallery or non-gallery), app registrations, APIs | **Yes** | In scope. Test the verifier or ask the vendor (below). |
 | Apps with custom signing keys (claims mapping) | **Yes**, an app-specific JWKS: `…/discovery/v2.0/keys?appid={appId}` | In scope. Lint that JWKS with `Test-JwksPublisher -Uri '…?appid=…'`. |
-| SAML / WS-Fed SSO | No. The app trusts the signing certificate from federation metadata. | Out of scope for JWKS ossification. Its PQC path (certificate algorithm) is separate. |
+| SAML / WS-Fed SSO | No. The app trusts the signing certificate from federation metadata. | Out of scope for JWKS ossification. Its PQC path (certificate and XML signature algorithms) is separate; [rfc9231bis-test-vectors](https://github.com/OR13/rfc9231bis-test-vectors) tracks post-quantum XML signature interoperability across SAML stacks. |
 | Password-based or linked SSO, provisioning-only | No | Not affected. |
 
 ## Reviewing an Enterprise App integration
@@ -57,7 +63,7 @@ What JwksProbe gives an Entra admin or app owner:
 3. **Test the verifier, if it's yours.** For .NET apps on Microsoft.IdentityModel, test the version and `TokenValidationParameters` you ship:
 
    ```powershell
-   Install-JwksProbeDependency -Version 8.25.0
+   Install-JwksProbeDependency -Version 8.26.0
    Test-JwksOssification -Verifier MicrosoftIdentityModel -IdentityModelOption @{ TryAllIssuerSigningKeys = $false } -Summary
    ```
 
@@ -66,6 +72,7 @@ What JwksProbe gives an Entra admin or app owner:
    - Which JWT library and version validates Entra tokens?
    - Does it skip JWKs with an unknown `kty` such as `AKP` (RFC 7517 section 5), or reject the set?
    - Have you run [jwt-ossification-tests](https://github.com/cjpatton/jwt-ossification-tests) or `Test-JwksOssification -Command` against it? Can you share the summary?
+   - Has it been through the OpenID conformance suite's relying-party tests, which now publish unusable keys in the issuer's JWKS?
    - Do you pin keys or thumbprints instead of reading `jwks_uri` (see [MSIdentityTools](https://www.powershellgallery.com/packages/MSIdentityTools) `Update-MsIdApplicationSigningKeyThumbprint`)?
 5. **Record the result.** An `OSSIFIED` verdict on the post-quantum or unknown-key-type cases means the app breaks when Entra publishes an ML-DSA key. Track it as a PQC migration dependency with an owner and a date.
 
@@ -74,7 +81,7 @@ What JwksProbe gives an Entra admin or app owner:
 | Cmdlet | What it does |
 | --- | --- |
 | `Get-JwksKey` | Fetches a JWKS (`-Uri`, `-Issuer` via OIDC discovery, `-TenantId` for Entra, `-Path`, `-Json`) and decodes each key: type, size, curve, RFC 7638 thumbprint, x5c certificate details, and extension members. It returns unknown keys too, flagged as not understood. |
-| `Test-JwksPublisher` | Runs 16 rules over a published JWKS. Findings include leaked private key material, symmetric keys, weak RSA, alg/kty mismatches, duplicate `kid`, x5c/x5t not matching the key, expired certificates, wrong-case `kty`, plain HTTP, and the info-level ossification risks (post-quantum or unknown key types, extension members). |
+| `Test-JwksPublisher` | Runs 17 rules over a published JWKS. Findings include leaked private key material, symmetric keys, weak RSA, alg/kty mismatches, duplicate `kid`, x5c/x5t not matching the key, expired certificates, wrong-case `kty`, plain HTTP, and the info-level ossification risks (post-quantum or unknown key types, extension members). |
 | `Get-JwksTestCase` | Loads the [jwt-ossification-tests](https://github.com/cjpatton/jwt-ossification-tests) suite: 60 cases, each a JWKS, a JWT, and the expected `verify`/`reject`. |
 | `Test-JwksOssification` | Runs the suite against a verifier and classifies each deviation. |
 | `Install-JwksProbeDependency` | Downloads Microsoft.IdentityModel.* from nuget.org, checks each package against nuget.org's published SHA-512, and caches it. The hash comes from the same host as the package, so it detects corruption, not a compromised nuget.org. |
@@ -151,9 +158,9 @@ The application register is a CSV you maintain (see [Examples/application-regist
 
 Run it weekly from Task Scheduler, cron, an Azure Automation runbook or a pipeline. Keep `-OutputPath` the same each week so the report can find last week's JSON. A source or verifier that fails is reported in the output; it doesn't stop the run. `-WhatIf` shows what would be written without writing it.
 
-## Example: Microsoft.IdentityModel 8.25.0 (default settings)
+## Example: Microsoft.IdentityModel 8.26.0 (default settings)
 
-Result on PowerShell 7.7 / .NET 11, 2026-12-07: **45 Pass, 9 Ossified, 6 Unsafe.**
+Result on PowerShell 7.7 / .NET 11, 2026-12-29: **45 Pass, 9 Ossified, 6 Unsafe.** Version 8.25.0 gave the same result, with the same cases failing.
 
 | Case | Result | What happened |
 | --- | --- | --- |
@@ -192,10 +199,11 @@ Entra already publishes two non-registered members (`issuer`, `cloud_instance_na
 | JWKS010 | Error | x5c leaf certificate doesn't match the key, or `x5t`/`x5t#S256` mismatch |
 | JWKS011 | Warning | x5c leaf certificate expired or not yet valid |
 | JWKS012 | Info | Extension (non-registered) members on the set or a key |
-| JWKS013 | Info | Post-quantum (AKP), OKP, uncommon curve, or unknown key types: ossification risk |
+| JWKS013 | Info | Post-quantum (AKP), OKP, uncommon curve, or unknown key types: ossification risk. Also an AKP `alg` that isn't registered yet |
 | JWKS014 | Warning | `kty` with the wrong case (case-sensitive, so it's an unknown type) |
 | JWKS015 | Error | JWKS fetched over plain HTTP |
 | JWKS016 | Info | Unexpected Content-Type, no Cache-Control, a redirected `jwks_uri`, or a `jwks_uri` on a different host from the issuer |
+| JWKS017 | Info | The discovery document advertises a second key set (`keys_uri`) that was not checked |
 
 ## Roadmap
 
@@ -207,7 +215,26 @@ Planned cmdlets to make Entra discovery seamless:
 | `-AppId` on `Get-JwksKey` / `Test-JwksPublisher -TenantId` | Resolve the app-specific JWKS (`?appid=`) for apps with custom signing keys without building the URL by hand. |
 | `Get-JwksEntraFederatedIssuer` | List the external issuers Entra itself trusts: federated identity credentials (GitHub Actions, AKS, AWS, GCP) and External ID OIDC identity providers. Pipe the results straight into `Test-JwksPublisher -Issuer`. |
 | `Export-JwksSnapshot` / `Compare-JwksSnapshot` | Baseline a JWKS and diff it on a schedule: new key types, new members, `kid` changes, certificate expiry. This is a canary for the day Entra publishes its first `AKP` key. |
+| `New-JwksPqcReport`: advertised algorithms | Flag when a provider's discovery document advertises a post-quantum signing algorithm (`id_token_signing_alg_values_supported`, or the OSKAN draft's `id_token_signing_alg_values_sorted`), before any post-quantum key appears at `jwks_uri`. |
+| `Get-JwksTestCase`: second suite | Support [jwk-set-processing-tests](https://github.com/laxsharma/jwk-set-processing-tests) (BSD 3-Clause), the cases for draft-laxsharma-jose-jwk-set-processing. It adds malformed AKP keys and key set refetching. |
 | `Start-JwksMockIssuer` | A local OIDC issuer that serves a JWKS containing an ML-DSA key and signs test tokens. Point a staging deployment of an app at it to test the whole flow. |
+
+### Standards to watch
+
+Where providers publish post-quantum keys is not settled. Three early, individual proposals would change it:
+
+- [OSKAN](https://dickhardt.github.io/oskan/main.html) (draft 00, December 2026) puts keys for new algorithms in a second key set at a new discovery field (`keys_uri`, a placeholder name) and leaves `jwks_uri` unchanged for existing clients.
+- [draft-demedeiros-oidc-crypto-agility](https://datatracker.ietf.org/doc/draft-demedeiros-oidc-crypto-agility/) adds an algorithm parameter to the `jwks_uri` request, so the key set returned depends on what the client asks for.
+- [draft-campbell-accept-jwks](https://datatracker.ietf.org/doc/draft-campbell-accept-jwks/) (draft 00, December 2026) keeps one `jwks_uri` but lets a provider leave post-quantum keys out unless the request's `Accept` header names `application/jwks+json`. JwksProbe does not send that media type yet, so it would not see those keys.
+
+A fourth draft covers the relying-party side: [draft-laxsharma-jose-jwk-set-processing](https://datatracker.ietf.org/doc/draft-laxsharma-jose-jwk-set-processing/) (draft 00, December 2026) would update RFC 7517 so that ignoring unusable keys is a MUST, not a SHOULD.
+
+JwksProbe fetches keys from `jwks_uri` only, but it tells you when a provider advertises a second key set:
+
+- `Test-JwksPublisher` reports a `keys_uri` in the discovery document as a JWKS017 Info finding.
+- `New-JwksPqcReport` shows it against the provider, turns the report Amber while it is unassessed, and lists the week it first appears in the week-on-week changes.
+
+To include the second key set, point `Test-JwksPublisher -Uri` or `New-JwksPqcReport -Uri` at it. Both accept any JWKS URL. `keys_uri` is a placeholder name in the draft, so the name JwksProbe looks for may change in a later version.
 
 ## About the test suite
 
