@@ -122,10 +122,23 @@ function New-JwksPqcReport {
         Get-PqcIssuerAssessment -Name $s.Name -Kind $s.Kind -Params $params
     }
     # A provider may advertise a second key set for new algorithms (keys_uri, OSKAN draft). It counts
-    # as assessed only when that URL is itself one of the sources in this run (given with -Uri).
+    # as assessed only when that URL is itself one of the sources in this run (given with -Uri) and
+    # returned a key set. A redirected source matches by the URL given and by the one it ended at.
     $normalizeUri = { param($u) $x = $null; if ([Uri]::TryCreate([string]$u, [UriKind]::Absolute, [ref]$x)) { $x.AbsoluteUri } else { [string]$u } }
-    $assessedUris = @(foreach ($i in $issuers) { if ($i.Status -eq 'OK' -and $i.JwksUri) { & $normalizeUri $i.JwksUri } }) + @(foreach ($u in $Uri) { & $normalizeUri $u })
-    foreach ($i in $issuers) { if ($i.KeysUri) { $i.KeysUriAssessed = $assessedUris -ccontains (& $normalizeUri $i.KeysUri) } }
+    $assessedUris = @(foreach ($i in $issuers) {
+            if ($i.Status -ne 'OK' -or @($i.Findings | Where-Object RuleId -eq 'JWKS001').Count) { continue }
+            if ($i.JwksUri) { & $normalizeUri $i.JwksUri }
+            if ($i.Kind -eq 'JwksUri') { & $normalizeUri $i.Name }
+        })
+    $givenUris = @(foreach ($u in $Uri) { & $normalizeUri $u })
+    foreach ($i in $issuers) {
+        if (-not $i.KeysUri) { continue }
+        $i.KeysUriAssessed = $assessedUris -ccontains (& $normalizeUri $i.KeysUri)
+        if ($i.KeysUriAssessed) {
+            # The rule checks one source at a time, so its message says the second key set was not checked.
+            foreach ($f in $i.Findings | Where-Object RuleId -eq 'JWKS017') { $f.Message = "Discovery document advertises a second key set: $($script:SecondKeySetMember) '$($i.KeysUri)'. It is assessed separately in this report." }
+        }
+    }
 
     # 2. Verifiers
     $verifiers = [System.Collections.Generic.List[psobject]]::new()
@@ -175,7 +188,7 @@ function New-JwksPqcReport {
         if ($i.Status -ne 'OK') { & $addReason 'Amber' "Could not assess '$($i.Name)': $($i.Error)"; continue }
         if ($i.FindingCounts.Critical) { & $addReason 'Red' "'$($i.Name)' publishes private or symmetric key material ($($i.FindingCounts.Critical) critical finding(s)). Treat as a security incident." }
         if ($i.FindingCounts.Error) { & $addReason 'Amber' "'$($i.Name)' has $($i.FindingCounts.Error) JWKS error finding(s)." }
-        if ($i.KeysUri -and -not $i.KeysUriAssessed) { & $addReason 'Amber' "'$($i.Name)' advertises a second key set (keys_uri) that this report did not assess: $($i.KeysUri). Keys for new algorithms, including post-quantum keys, may be published there and not at jwks_uri. Add it with -Uri." }
+        if ($i.KeysUri -and -not $i.KeysUriAssessed) { & $addReason 'Amber' "'$($i.Name)' advertises a second key set (keys_uri) that this report did not assess: $($i.KeysUri). Keys for new algorithms, including post-quantum keys, may be published there and not at jwks_uri. $(if ($givenUris -ccontains (& $normalizeUri $i.KeysUri)) { 'It was given with -Uri but could not be read as a key set.' } else { 'Add it with -Uri.' })" }
     }
     $status = if ($reasons | Where-Object Level -eq 'Red') { 'Red' } elseif ($reasons.Count) { 'Amber' } else { 'Green' }
 

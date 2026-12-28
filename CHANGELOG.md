@@ -4,7 +4,7 @@
 
 - `New-JwksPqcReport`: weekly post-quantum readiness report (HTML for management, JSON for week-over-week comparison) covering identity provider key sets, verifier PQC readiness and an application register. Example register in `Examples/application-register.csv`.
 - `Test-JwksOssification -Summary` output has a `Cases` property listing every case that was run.
-- `Test-JwksPublisher` reports an `alg` it does not know on an `AKP` key as a JWKS013 Info finding instead of a JWKS006 Error: `AKP` is the key type new post-quantum algorithms (SLH-DSA, FN-DSA) will use. `ML-DSA-65-Ed25519` and `ML-DSA-87-Ed448` are no longer listed, following the composite signatures draft.
+- `Test-JwksPublisher` reports an `alg` it does not know on an `AKP` key as a JWKS013 Info finding instead of a JWKS006 Error: `AKP` is the key type new post-quantum algorithms (SLH-DSA, FN-DSA) will use. An `alg` that belongs to another key type, such as `RS256`, is still JWKS006. `ML-DSA-65-Ed25519` and `ML-DSA-87-Ed448` are no longer listed, following the composite signatures draft.
 - Wording: RFC 7517 section 5 says relying parties *should* ignore key types they do not understand. The report and the `Test-JwksPublisher` help said they must.
 - README cites the OpenID Foundation's Post-Quantum OpenID Connect guidance and current library fixes, and the new `Accept` header and JWK Set processing drafts.
 - README: Microsoft.IdentityModel results re-tested on 8.26.0 (same as 8.25.0).
