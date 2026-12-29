@@ -53,6 +53,12 @@ Describe 'Get-JwksKey' {
         $k[0].Understood | Should -BeFalse
         $k[0].ExtensionMembers | Should -Contain 'grease-a'
     }
+    It 'decodes a key set in which one key has a number outside the decimal range (<_>)' -ForEach '1e100', '-1e100', '1e400' {
+        $k = @(Get-JwksKey -Json ('{"keys":[{"kty":"RSA","kid":"r","n":"AQAB","e":"AQAB"},{"kty":"AKP","kid":"pq","alg":"ML-DSA-65","pub":"AAAA","x":' + $_ + '}]}'))
+        $k.Kid | Should -Be 'r', 'pq'
+        $k[1].Raw.x | Should -Not -BeNullOrEmpty
+        (Test-JwksPublisher -Json '{"keys":[{"kty":"AKP","kid":"pq","alg":"ML-DSA-65","pub":"AAAA","x":1e100}]}').RuleId | Should -Contain 'JWKS013'
+    }
     It 'rejects a document without a keys array' {
         { Get-JwksKey -Json '{"key":[]}' } | Should -Throw '*keys*'
     }
@@ -235,6 +241,7 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
             param($base)
             $jwks = '{"keys":[{"kty":"RSA","kid":"k","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}'
             $h = [System.Net.HttpListener]::new(); $h.Prefixes.Add("$base/"); $h.Prefixes.Add("$($base.Replace('127.0.0.1', 'localhost'))/"); $h.Start()
+            $fullHits = 0
             while ($h.IsListening) {
                 $ctx = $h.GetContext(); $res = $ctx.Response
                 try {
@@ -272,6 +279,30 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                             $b = [Text.Encoding]::UTF8.GetBytes($jwks)
                             $res.ContentType = 'application/octet-stream'; $res.OutputStream.Write($b, 0, $b.Length)
                         }
+                        { $_ -like '/accept/*' } {
+                            # Content varies with Accept: application/jwks+json (draft-campbell-accept-jwks).
+                            $full = [string]$ctx.Request.Headers['Accept'] -like '*application/jwks+json*'
+                            if ($full) { $fullHits++ }
+                            $akp = '{"kty":"AKP","kid":"pq1","alg":"ML-DSA-65","pub":"AAAA"}'
+                            $odd = '{"kty":"NEW","kid":"odd","a":1,"b":"x"}'
+                            $text = $jwks
+                            switch ($_) {
+                                '/accept/differs' { $res.AddHeader('Vary', 'Accept-Encoding, accept'); if ($full) { $text = $jwks.Replace(']}', ",$akp]}") } }
+                                '/accept/no-vary' { if ($full) { $text = $jwks.Replace(']}', ",$akp]}") } }
+                                '/accept/same' { $text = if ($full) { $jwks.Replace('"keys":[', '"keys": [ {"b":"x", "a": 1, "kid":"odd","kty":"NEW"}, ') } else { $jwks.Replace(']}', ",$odd]}") } }
+                                '/accept/rotating' { if ($full) { $text = $jwks.Replace('"kid":"k"', '"kid":"k2"').Replace('0vx7', '1vx7') } }
+                                '/accept/big-number' { $res.AddHeader('Vary', 'Accept'); if ($full) { $text = $jwks.Replace(']}', ',{"kty":"AKP","kid":"pq1","alg":"ML-DSA-65","pub":"AAAA","x":1e100}]}') } }
+                                '/accept/rsa-crv' { if ($full) { $text = $jwks.Replace('"kty":"RSA"', '"kty":"RSA","crv":"P-256"') } }
+                                '/accept/fewer' { if (-not $full) { $text = $jwks.Replace(']}', ',{"kty":"EC","kid":"ec1","crv":"P-256","x":"AA","y":"AA"}]}') } }
+                                '/accept/default-broken' { $text = if ($full) { $jwks.Replace(']}', ",$akp]}") } else { '<html>' } }
+                                '/accept/refuses' { if ($full) { $res.StatusCode = 406 } }
+                                '/accept/broken' { if ($full) { $text = '<html>' } }
+                            }
+                            $b = [Text.Encoding]::UTF8.GetBytes($text)
+                            $res.ContentType = if ($full) { 'application/jwks+json' } else { 'application/json' }
+                            $res.OutputStream.Write($b, 0, $b.Length)
+                        }
+                        '/full-hits' { $b = [Text.Encoding]::UTF8.GetBytes([string]$fullHits); $res.ContentType = 'text/plain'; $res.OutputStream.Write($b, 0, $b.Length) }
                         '/chunked-huge' {
                             # No Content-Length; would be 256 MB if the client kept reading.
                             $res.SendChunked = $true; $res.ContentType = 'application/json'
@@ -379,6 +410,72 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
             $f | Should -HaveCount 1
             $f[0].Message | Should -BeLike '*assessed separately in this report*'
             foreach ($file in $r2.HtmlPath, $r2.JsonPath) { Get-Content -LiteralPath $file -Raw | Should -Not -Match 'was not checked' }
+        }
+        finally { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'reports keys served only to clients that send Accept: application/jwks+json as JWKS018' {
+        $all = @(Test-JwksPublisher -Uri "$base/accept/differs")
+        $f = @($all | Where-Object RuleId -eq 'JWKS018')
+        $f | Should -HaveCount 1
+        $f[0].Severity | Should -Be 'Info'
+        $f[0].Message | Should -BeLike '*extra key types: pq1 (AKP ML-DSA-65).*'
+        $all.RuleId | Should -Not -Contain 'JWKS013'   # the default key set, which the other rules check, has no AKP key
+    }
+    It 'also reports a missing Vary: Accept when the key sets differ' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/no-vary" | Where-Object RuleId -eq 'JWKS018')
+        $f | Should -HaveCount 2
+        @($f | Where-Object Message -like '*Vary: Accept*') | Should -HaveCount 1
+    }
+    It 'reports key types missing from the application/jwks+json response, and the missing Vary: Accept' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/fewer" | Where-Object RuleId -eq 'JWKS018')
+        $f | Should -HaveCount 2
+        @($f | Where-Object Message -like '*do not get: ec1 (EC P-256).*') | Should -HaveCount 1
+        @($f | Where-Object Message -like '*Vary: Accept*') | Should -HaveCount 1
+    }
+    It 'finds an extra key that has a number outside the decimal range' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/big-number" | Where-Object RuleId -eq 'JWKS018')
+        $f | Should -HaveCount 1
+        $f[0].Message | Should -BeLike '*extra key types: pq1 (AKP ML-DSA-65).*'
+    }
+    It 'does not treat an irrelevant crv on an RSA key as a different key type' {
+        (Test-JwksPublisher -Uri "$base/accept/rsa-crv").RuleId | Should -Not -Contain 'JWKS018'
+    }
+    It 'records a failed comparison when the default response is not a key set' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/default-broken")
+        @($f | Where-Object RuleId -eq 'JWKS001') | Should -HaveCount 1
+        @($f | Where-Object { $_.RuleId -eq 'JWKS018' -and $_.Message -like 'Could not check*' }) | Should -HaveCount 1
+        $r = New-JwksPqcReport -Uri "$base/accept/default-broken" -OutputPath ([IO.Path]::GetTempPath()) -NoCompare -WhatIf
+        $r.IdentityProviders[0].FullSetError | Should -Not -BeNullOrEmpty
+    }
+    It 'ignores key order, member order and whitespace when comparing the two key sets' {
+        (Test-JwksPublisher -Uri "$base/accept/same").RuleId | Should -Not -Contain 'JWKS018'
+    }
+    It 'does not mistake a key rotation between the two requests for an Accept difference' {
+        (Test-JwksPublisher -Uri "$base/accept/rotating").RuleId | Should -Not -Contain 'JWKS018'
+    }
+    It 'keeps the main result when the second request fails (<_>)' -ForEach 'refuses', 'broken' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/$_")
+        @($f | Where-Object { $_.RuleId -eq 'JWKS018' -and $_.Message -like 'Could not check*' }) | Should -HaveCount 1
+        $f.RuleId | Should -Not -Contain 'JWKS001'
+    }
+    It 'makes no second request for Get-JwksKey' {
+        $before = [int](Invoke-RestMethod "$base/full-hits")
+        @(Get-JwksKey -Uri "$base/accept/differs") | Should -HaveCount 1
+        [int](Invoke-RestMethod "$base/full-hits") | Should -Be $before
+        $null = Test-JwksPublisher -Uri "$base/accept/differs"
+        [int](Invoke-RestMethod "$base/full-hits") | Should -Be ($before + 1)
+    }
+    It 'shows post-quantum keys available on request in the PQC report without counting them as published' {
+        $out = Join-Path ([IO.Path]::GetTempPath()) "jwksprobe-accept-$([guid]::NewGuid().ToString('N'))"
+        try {
+            $r = New-JwksPqcReport -Uri "$base/accept/differs" -OutputPath $out -NoCompare
+            $r.IdentityProviders[0].FullSetPostQuantumKeys | Should -Be 1
+            $r.IdentityProviders[0].PostQuantumKeys | Should -Be 0
+            $r.Metrics.PostQuantumKeysOnRequest | Should -Be 1
+            @($r.Reasons | Where-Object Text -like '*post-quantum*') | Should -HaveCount 0
+            $html = Get-Content -LiteralPath $r.HtmlPath -Raw
+            $html | Should -Match '1 on request'
+            $html | Should -Match '1 more, only for clients that send'
         }
         finally { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -538,6 +635,55 @@ Describe 'New-JwksPqcReport' {
         $started[0].Change | Should -BeLike 'Started advertising a second key set (keys_uri: https://idp.example/keys2)*'
         @(& $compare (& $snapshot 'https://idp.example/keys2') (& $snapshot 'https://idp.example/keys2')) | Should -HaveCount 0
         @(& $compare (& $snapshot 'https://idp.example/keys2') (& $snapshot $null))[0].Change | Should -BeLike 'No longer advertises*'
+    }
+    It 'reports post-quantum keys that first appear for application/jwks+json clients as a high-impact change' {
+        $snapshot = {
+            param([hashtable]$Extra)
+            $idp = @{ Name = 'idp'; Status = 'OK'; KeyCount = 1; KeyTypes = @(); PublishedKeys = @(); Findings = @() }
+            foreach ($k in $Extra.Keys) { $idp[$k] = $Extra[$k] }
+            [pscustomobject]@{ Status = 'Green'; Verifiers = @(); Applications = @(); IdentityProviders = @([pscustomobject]$idp) }
+        }
+        $compare = { param($p, $c) & (Get-Module JwksProbe) { param($p, $c) Compare-PqcReport -Previous $p -Current $c } $p $c }
+        $old = & $snapshot @{}   # written before the field existed
+        $none = & $snapshot @{ FullSetPostQuantumKeys = 0; FullSetAddedKeys = @(); FullSetError = $null }
+        $some = & $snapshot @{ FullSetPostQuantumKeys = 1; FullSetError = $null; FullSetAddedKeys = @([pscustomobject]@{ Kid = 'pq1'; Label = 'AKP ML-DSA-65'; PostQuantum = $true }) }
+        $failed = & $snapshot @{ FullSetPostQuantumKeys = 0; FullSetAddedKeys = @(); FullSetError = 'HTTP 406' }
+        @(& $compare $old $none) | Should -HaveCount 0
+        $x = @(& $compare $none $some)
+        $x | Should -HaveCount 1
+        $x[0].Impact | Should -Be 'High'
+        $x[0].Change | Should -BeLike 'Now gives post-quantum keys (AKP ML-DSA-65)*'
+
+        # Another type joining the first is news too; the type already known is not repeated.
+        $key = { param($Label) [pscustomobject]@{ Kid = $Label; Label = $Label; PostQuantum = $true } }
+        $both = & $snapshot @{ FullSetPostQuantumKeys = 2; FullSetError = $null; FullSetAddedKeys = @((& $key 'AKP ML-DSA-65'), (& $key 'AKP ML-DSA-87')) }
+        $x = @(& $compare $some $both)
+        $x | Should -HaveCount 1
+        $x[0].Impact | Should -Be 'High'
+        $x[0].Change | Should -BeLike 'Now gives post-quantum keys (AKP ML-DSA-87)*'
+        @(& $compare $both $some)[0].Change | Should -BeLike 'No longer gives extra post-quantum keys (AKP ML-DSA-87)*'
+
+        # Nothing to compare with last time: report the keys, but do not claim they are new.
+        foreach ($case in @{ Previous = $old; Impact = 'High' }, @{ Previous = $failed; Impact = 'Medium' }) {
+            $x = @(& $compare $case.Previous $some)
+            $x | Should -HaveCount 1
+            $x[0].Impact | Should -Be $case.Impact
+            $x[0].Change | Should -BeLike 'Gives post-quantum keys (AKP ML-DSA-65)*may not be new*'
+        }
+
+        # Keys that move into the default set are published to everyone, not withdrawn.
+        $published = & $snapshot @{ FullSetPostQuantumKeys = 0; FullSetAddedKeys = @(); FullSetError = $null; KeyTypes = @([pscustomobject]@{ Label = 'AKP ML-DSA-65'; Total = 1 }) }
+        $x = @(& $compare $some $published)
+        @($x | Where-Object Change -like 'Started publishing post-quantum keys*') | Should -HaveCount 1
+        @($x | Where-Object Change -like 'No longer gives*') | Should -HaveCount 0
+
+        # The reverse: application/jwks+json clients already had them, so they are not new.
+        $x = @(& $compare $published $some)
+        @($x | Where-Object Change -like '*ives post-quantum keys*') | Should -HaveCount 0
+        @($x | Where-Object Change -like 'No longer publishes key type AKP ML-DSA-65*only to clients that send Accept*') | Should -HaveCount 1
+        @(& $compare $some $some) | Should -HaveCount 0
+        @(& $compare $some $none)[0].Change | Should -BeLike 'No longer gives extra*'
+        @(& $compare $some $failed) | Should -HaveCount 0   # a failed check is not evidence of removal
     }
     It 'resolves a relative -OutputPath against the PowerShell location, not the process directory' {
         $work = Join-Path $dir 'work'; $elsewhere = Join-Path $dir 'elsewhere'

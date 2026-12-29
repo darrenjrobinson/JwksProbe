@@ -70,7 +70,7 @@
         <ListItem><Label>GeneratedAt</Label><PropertyName>GeneratedAt</PropertyName></ListItem>
         <ListItem><Label>Status</Label><PropertyName>Status</PropertyName></ListItem>
         <ListItem><Label>Reasons</Label><ScriptBlock>($_.Reasons | ForEach-Object { "[$($_.Level)] $($_.Text)" }) -join [Environment]::NewLine</ScriptBlock></ListItem>
-        <ListItem><Label>PostQuantumKeys</Label><ScriptBlock>$_.Metrics.PostQuantumKeys</ScriptBlock></ListItem>
+        <ListItem><Label>PostQuantumKeys</Label><ScriptBlock>"$($_.Metrics.PostQuantumKeys)$(if ($_.Metrics.PostQuantumKeysOnRequest) { " ($($_.Metrics.PostQuantumKeysOnRequest) more on request)" })"</ScriptBlock></ListItem>
         <ListItem><Label>VerifiersPqcReady</Label><ScriptBlock>"$($_.Metrics.VerifiersPqcReady) / $($_.Metrics.VerifiersTested)"</ScriptBlock></ListItem>
         <ListItem><Label>ApplicationsReady</Label><ScriptBlock>"$($_.Metrics.ApplicationsReady) / $($_.Metrics.ApplicationsInScope) (at risk $($_.Metrics.ApplicationsAtRisk), not assessed $($_.Metrics.ApplicationsUnknown))"</ScriptBlock></ListItem>
         <ListItem><Label>Changes</Label><ScriptBlock>@($_.Changes).Count</ScriptBlock></ListItem>

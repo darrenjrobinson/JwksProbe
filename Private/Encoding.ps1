@@ -71,7 +71,14 @@ function ConvertTo-PlainObject {
         }
         'Array' { return , @($Element.EnumerateArray() | ForEach-Object { ConvertTo-PlainObject $_ }) }
         'String' { return $Element.GetString() }
-        'Number' { return $Element.GetDecimal() }
+        'Number' {
+            # JSON numbers have no range limit. One that fits neither type is shown as written.
+            $d = [decimal]0
+            if ($Element.TryGetDecimal([ref]$d)) { return $d }
+            $f = [double]0
+            if ($Element.TryGetDouble([ref]$f) -and [double]::IsFinite($f)) { return $f }
+            return $Element.GetRawText()
+        }
         'True' { return $true }
         'False' { return $false }
         default { return $null }
