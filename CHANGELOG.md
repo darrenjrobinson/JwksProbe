@@ -13,6 +13,7 @@
 - `application/jwks+json` is accepted as a JWKS Content-Type (JWKS016).
 - JWKS and OIDC discovery fetches now have a 30 s timeout (headers and body) and a 1 MB response limit, enforced while streaming: an oversized Content-Length is refused up front and chunked bodies are aborted as soon as they pass the limit.
 - Response bodies are always decoded to text before parsing, so discovery documents and JWKS served as `application/octet-stream` (or with a BOM) resolve correctly.
+- A key with a number outside the .NET decimal range (such as `1e100`) in any member no longer makes `Get-JwksKey` and `Test-JwksPublisher` fail for the whole key set.
 - `Get-JwksTestCase` retries temporary download failures (HTTP 408, 429, 5xx, or no response), up to five attempts per file.
 - Discovery `jwks_uri` must be an absolute http(s) URI; a host differing from the issuer's warns.
 - `Install-JwksProbeDependency` picks the latest stable version by version order and validates `-Version`.

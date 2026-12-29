@@ -53,6 +53,12 @@ Describe 'Get-JwksKey' {
         $k[0].Understood | Should -BeFalse
         $k[0].ExtensionMembers | Should -Contain 'grease-a'
     }
+    It 'decodes a key set in which one key has a number outside the decimal range (<_>)' -ForEach '1e100', '-1e100', '1e400' {
+        $k = @(Get-JwksKey -Json ('{"keys":[{"kty":"RSA","kid":"r","n":"AQAB","e":"AQAB"},{"kty":"AKP","kid":"pq","alg":"ML-DSA-65","pub":"AAAA","x":' + $_ + '}]}'))
+        $k.Kid | Should -Be 'r', 'pq'
+        $k[1].Raw.x | Should -Not -BeNullOrEmpty
+        (Test-JwksPublisher -Json '{"keys":[{"kty":"AKP","kid":"pq","alg":"ML-DSA-65","pub":"AAAA","x":1e100}]}').RuleId | Should -Contain 'JWKS013'
+    }
     It 'rejects a document without a keys array' {
         { Get-JwksKey -Json '{"key":[]}' } | Should -Throw '*keys*'
     }
@@ -285,6 +291,8 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
                                 '/accept/no-vary' { if ($full) { $text = $jwks.Replace(']}', ",$akp]}") } }
                                 '/accept/same' { $text = if ($full) { $jwks.Replace('"keys":[', '"keys": [ {"b":"x", "a": 1, "kid":"odd","kty":"NEW"}, ') } else { $jwks.Replace(']}', ",$odd]}") } }
                                 '/accept/rotating' { if ($full) { $text = $jwks.Replace('"kid":"k"', '"kid":"k2"').Replace('0vx7', '1vx7') } }
+                                '/accept/big-number' { $res.AddHeader('Vary', 'Accept'); if ($full) { $text = $jwks.Replace(']}', ',{"kty":"AKP","kid":"pq1","alg":"ML-DSA-65","pub":"AAAA","x":1e100}]}') } }
+                                '/accept/rsa-crv' { if ($full) { $text = $jwks.Replace('"kty":"RSA"', '"kty":"RSA","crv":"P-256"') } }
                                 '/accept/fewer' { if (-not $full) { $text = $jwks.Replace(']}', ',{"kty":"EC","kid":"ec1","crv":"P-256","x":"AA","y":"AA"}]}') } }
                                 '/accept/default-broken' { $text = if ($full) { $jwks.Replace(']}', ",$akp]}") } else { '<html>' } }
                                 '/accept/refuses' { if ($full) { $res.StatusCode = 406 } }
@@ -423,6 +431,14 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
         $f | Should -HaveCount 2
         @($f | Where-Object Message -like '*do not get: ec1 (EC P-256).*') | Should -HaveCount 1
         @($f | Where-Object Message -like '*Vary: Accept*') | Should -HaveCount 1
+    }
+    It 'finds an extra key that has a number outside the decimal range' {
+        $f = @(Test-JwksPublisher -Uri "$base/accept/big-number" | Where-Object RuleId -eq 'JWKS018')
+        $f | Should -HaveCount 1
+        $f[0].Message | Should -BeLike '*extra key types: pq1 (AKP ML-DSA-65).*'
+    }
+    It 'does not treat an irrelevant crv on an RSA key as a different key type' {
+        (Test-JwksPublisher -Uri "$base/accept/rsa-crv").RuleId | Should -Not -Contain 'JWKS018'
     }
     It 'records a failed comparison when the default response is not a key set' {
         $f = @(Test-JwksPublisher -Uri "$base/accept/default-broken")
@@ -660,6 +676,11 @@ Describe 'New-JwksPqcReport' {
         $x = @(& $compare $some $published)
         @($x | Where-Object Change -like 'Started publishing post-quantum keys*') | Should -HaveCount 1
         @($x | Where-Object Change -like 'No longer gives*') | Should -HaveCount 0
+
+        # The reverse: application/jwks+json clients already had them, so they are not new.
+        $x = @(& $compare $published $some)
+        @($x | Where-Object Change -like '*ives post-quantum keys*') | Should -HaveCount 0
+        @($x | Where-Object Change -like 'No longer publishes key type AKP ML-DSA-65*only to clients that send Accept*') | Should -HaveCount 1
         @(& $compare $some $some) | Should -HaveCount 0
         @(& $compare $some $none)[0].Change | Should -BeLike 'No longer gives extra*'
         @(& $compare $some $failed) | Should -HaveCount 0   # a failed check is not evidence of removal

@@ -510,27 +510,27 @@ function Compare-PqcReport {
         elseif ($c.KeysUri -and $p.KeysUri -cne $c.KeysUri) { & $change 'Low' 'Identity provider' $n "Second key set (keys_uri) moved to $($c.KeysUri)." }
         # Post-quantum key types given only to clients that send application/jwks+json. A failed check says
         # nothing about removal, and without a previous check the keys may not be new.
-        $onRequest = { param($x) @($x.FullSetAddedKeys | Where-Object PostQuantum | ForEach-Object { $_.Label } | Sort-Object -Unique) }
+        $onRequest = { param($x) @($x.FullSetAddedKeys | Where-Object PostQuantum | ForEach-Object { $_.Label } | Sort-Object -Unique -CaseSensitive) }
         $pReq = @(& $onRequest $p)
         $cReq = @(& $onRequest $c)
-        $newReq = @($cReq | Where-Object { $pReq -cnotcontains $_ }) -join ', '
+        # Types published to everyone last time were already available to these clients, so are not new.
+        $pLabels = @($p.KeyTypes | ForEach-Object { $_.Label })
+        $cLabels = @($c.KeyTypes | ForEach-Object { $_.Label })
+        $newReq = @($cReq | Where-Object { $pReq -cnotcontains $_ -and $pLabels -cnotcontains $_ }) -join ', '
         $checkedBefore = $p.PSObject.Properties['FullSetError'] -and -not $p.FullSetError
         if ($newReq) {
             $tail = "to clients that send Accept: $($script:FullSetMediaType). Apps that do not send it still get a key set without them."
             if ($checkedBefore) { & $change 'High' 'Identity provider' $n "Now gives post-quantum keys ($newReq) $tail" }
             else { & $change $(if ($p.FullSetError) { 'Medium' } else { 'High' }) 'Identity provider' $n "Gives post-quantum keys ($newReq) $tail The previous report could not check this, so they may not be new." }
         }
-        $published = @($c.KeyTypes | ForEach-Object { $_.Label })
-        $goneReq = @($pReq | Where-Object { $cReq -cnotcontains $_ -and $published -cnotcontains $_ }) -join ', '
+        $goneReq = @($pReq | Where-Object { $cReq -cnotcontains $_ -and $cLabels -cnotcontains $_ }) -join ', '
         if ($goneReq -and -not $c.FullSetError) { & $change 'Low' 'Identity provider' $n "No longer gives extra post-quantum keys ($goneReq) to clients that send Accept: $($script:FullSetMediaType)." }
-        $pLabels = @($p.KeyTypes | ForEach-Object { $_.Label })
-        $cLabels = @($c.KeyTypes | ForEach-Object { $_.Label })
         foreach ($l in $cLabels | Where-Object { $pLabels -cnotcontains $_ }) {
             $pq = $l -match '^AKP|ML-DSA|SLH-DSA'
             $text = if ($pq) { "Started publishing post-quantum keys ($l). Relying parties that are not PQC-ready will now fail." } else { "Started publishing a new key type: $l." }
             & $change $(if ($pq) { 'High' } else { 'Medium' }) 'Identity provider' $n $text
         }
-        foreach ($l in $pLabels | Where-Object { $cLabels -cnotcontains $_ }) { & $change 'Low' 'Identity provider' $n "No longer publishes key type $l." }
+        foreach ($l in $pLabels | Where-Object { $cLabels -cnotcontains $_ }) { & $change 'Low' 'Identity provider' $n "No longer publishes key type $l$(if ($cReq -ccontains $l) { " to everyone; it now goes only to clients that send Accept: $($script:FullSetMediaType)" })." }
         $pKids = @($p.PublishedKeys | ForEach-Object { $_.Kid })
         $cKids = @($c.PublishedKeys | ForEach-Object { $_.Kid })
         $added = @($cKids | Where-Object { $pKids -cnotcontains $_ }).Count

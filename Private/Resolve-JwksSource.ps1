@@ -200,9 +200,10 @@ function Resolve-JwksSource {
 function Compare-JwksFullSet {
     <#
         Finds key types that clients sending Accept: application/jwks+json get and others do not (Added),
-        and the reverse (Missing). Returns $null when there was no second request. Key types are compared, not individual keys: during a
-        rotation, or when a provider's servers are briefly out of step, two requests can return
-        different keys of the same type whatever the Accept header (seen on Entra, December 2026).
+        and the reverse (Missing). Returns $null when there was no second request.
+        Key types are compared, not individual keys: during a rotation, or when a provider's servers
+        are briefly out of step, two requests can return different keys of the same type whatever the
+        Accept header (seen on Entra, December 2026).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Source)
@@ -220,20 +221,24 @@ function Compare-JwksFullSet {
         foreach ($k in $keys.EnumerateArray()) { Get-JwkInfo -Jwk $k -Index $i -Source $Source.Source; $i++ }
     }
     # An AKP key's type is only complete with its alg, and an EC or OKP key's with its crv.
-    $kind = { param($Info) "$($Info.Kty)|$($Info.Crv)|$(if ($Info.Kty -ceq 'AKP') { $Info.Alg })" }
+    # Those members mean nothing on other key types, so they are left out there.
+    $kind = { param($Info) "$($Info.Kty)|$(if ($Info.Kty -cin 'EC', 'OKP') { $Info.Crv } elseif ($Info.Kty -ceq 'AKP') { $Info.Alg })" }
 
     # A malformed default set is also reported as JWKS001. It must count as a failed comparison here, or
     # the report would take the absence of extra keys as their removal.
     try { $default = @(& $read $Source.Json) } catch { return & $failed "The default response is not a key set: $($_.Exception.Message)" }
     try { $full = @(& $read $Source.FullSetJson) } catch { return & $failed $_.Exception.Message }
 
-    $defaultKinds = @($default | ForEach-Object { & $kind $_ })
-    $fullKinds = @($full | ForEach-Object { & $kind $_ })
+    # Hash sets, because a 1 MB response can hold tens of thousands of keys.
+    $defaultKinds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($i in $default) { $null = $defaultKinds.Add((& $kind $i)) }
+    $fullKinds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($i in $full) { $null = $fullKinds.Add((& $kind $i)) }
     $varies = { param($Vary) [bool](@($Vary | Where-Object { $_ -in 'Accept', '*' }).Count) }
     [pscustomobject]@{
         Error          = $null
-        Added          = @($full | Where-Object { $defaultKinds -cnotcontains (& $kind $_) })
-        Missing        = @($default | Where-Object { $fullKinds -cnotcontains (& $kind $_) })
+        Added          = @($full | Where-Object { -not $defaultKinds.Contains((& $kind $_)) })
+        Missing        = @($default | Where-Object { -not $fullKinds.Contains((& $kind $_)) })
         VariesOnAccept = (& $varies $Source.Vary) -and (& $varies $Source.FullSetVary)
     }
 }
