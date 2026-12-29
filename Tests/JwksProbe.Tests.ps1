@@ -115,11 +115,35 @@ Describe 'Test-JwksPublisher' {
     It 'reports an unfamiliar alg on an AKP key as Info, not as an alg/kty error' {
         $slh = [ordered]@{ kty = 'AKP'; kid = 'slh'; alg = 'SLH-DSA-SHA2-128s'; use = 'sig'; pub = 'AAAA' }
         $dropped = [ordered]@{ kty = 'AKP'; kid = 'old'; alg = 'ML-DSA-87-Ed448'; use = 'sig'; pub = 'AAAA' }   # removed from the composite draft
-        $known = [ordered]@{ kty = 'AKP'; kid = 'ml'; alg = 'ML-DSA-65'; use = 'sig'; pub = 'AAAA' }
+        $known = [ordered]@{ kty = 'AKP'; kid = 'ml'; alg = 'ML-DSA-65'; use = 'sig'; pub = 'A' * 2603 }   # 1952 bytes
         $f = @(Test-JwksPublisher -Json (@{ keys = @($slh, $dropped, $known) } | ConvertTo-Json -Depth 5))
         $f.RuleId | Should -Not -Contain 'JWKS006'
         $f.Severity | Sort-Object -Unique | Should -Be 'Info'
         @($f | Where-Object { $_.RuleId -eq 'JWKS013' -and $_.Message -like '*is not an AKP algorithm this version knows*' }).Kid | Sort-Object | Should -Be 'old', 'slh'
+    }
+    It 'checks the public key length of <Alg> (<Bytes> bytes, <Severity>)' -ForEach @(
+        @{ Alg = 'ML-DSA-44'; Bytes = 1312; Severity = 'Error' }
+        @{ Alg = 'ML-DSA-65'; Bytes = 1952; Severity = 'Error' }
+        @{ Alg = 'ML-DSA-87'; Bytes = 2592; Severity = 'Error' }
+        @{ Alg = 'ML-DSA-44-ES256'; Bytes = 1377; Severity = 'Warning' }
+        @{ Alg = 'ML-DSA-65-ES256'; Bytes = 2017; Severity = 'Warning' }
+        @{ Alg = 'ML-DSA-65-ES384'; Bytes = 2049; Severity = 'Warning' }
+        @{ Alg = 'ML-DSA-87-ES384'; Bytes = 2689; Severity = 'Warning' }
+        @{ Alg = 'ML-DSA-44-Ed25519'; Bytes = 1344; Severity = 'Warning' }
+    ) {
+        $key = { param($Length) [ordered]@{ kty = 'AKP'; kid = "$Length"; alg = $Alg; use = 'sig'; pub = [Convert]::ToBase64String([byte[]]::new($Length)).TrimEnd('=') } }
+        $sizes = $Bytes, ($Bytes - 1), ($Bytes + 1), 0
+        $f = @(Test-JwksPublisher -Json (@{ keys = @($sizes | ForEach-Object { & $key $_ }) } | ConvertTo-Json -Depth 5) | Where-Object RuleId -eq 'JWKS004')
+        $f.Kid | Sort-Object | Should -Be (@($sizes | Select-Object -Skip 1 | ForEach-Object { "$_" }) | Sort-Object)
+        $f.Severity | Sort-Object -Unique | Should -Be $Severity
+        $f[0].Message | Should -BeLike "*$Alg needs $Bytes*"
+    }
+    It 'reports an AKP pub that is missing or not base64url once, without a length finding' {
+        $none = [ordered]@{ kty = 'AKP'; kid = 'none'; alg = 'ML-DSA-65' }
+        $junk = [ordered]@{ kty = 'AKP'; kid = 'junk'; alg = 'ML-DSA-65'; pub = '!!!' }
+        $f = @(Test-JwksPublisher -Json (@{ keys = @($none, $junk) } | ConvertTo-Json -Depth 5) | Where-Object RuleId -eq 'JWKS004')
+        $f.Kid | Sort-Object | Should -Be 'junk', 'none'
+        @($f | Where-Object Message -like '*needs*') | Should -HaveCount 0
     }
     It 'still reports an AKP key whose alg belongs to another key type as JWKS006 (<_>)' -ForEach 'RS256', 'ES256', 'EdDSA', 'HS256' {
         $f = @(Test-JwksPublisher -Json (@{ keys = @([ordered]@{ kty = 'AKP'; kid = 'bad'; alg = $_; use = 'sig'; pub = 'AAAA' }) } | ConvertTo-Json -Depth 5))

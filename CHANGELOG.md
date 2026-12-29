@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `Test-JwksPublisher` checks the length of an `AKP` public key (JWKS004): an Error for ML-DSA-44, ML-DSA-65 and ML-DSA-87, and a Warning for the five composite algorithms in draft-ietf-jose-pq-composite-sigs.
+
 ## 0.2.0
 
 - `New-JwksPqcReport`: weekly post-quantum readiness report (HTML for management, JSON for week-over-week comparison) covering identity provider key sets, verifier PQC readiness and an application register. Example register in `Examples/application-register.csv`.

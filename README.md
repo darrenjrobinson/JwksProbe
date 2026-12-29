@@ -190,7 +190,7 @@ Entra already publishes two non-registered members (`issuer`, `cloud_instance_na
 | JWKS001 | Error | Not a JWK Set (invalid JSON, or no `keys` array) |
 | JWKS002 | Critical | Private key members (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `priv`) published |
 | JWKS003 | Critical | Symmetric `oct` key published |
-| JWKS004 | Error | Required members missing or malformed; wrong EC coordinate length |
+| JWKS004 | Error | Required members missing or malformed; wrong EC coordinate length; wrong ML-DSA public key length. Warning for the composite ML-DSA algorithms, which are still a draft |
 | JWKS005 | Error | RSA modulus under 2048 bits |
 | JWKS006 | Error | `alg` invalid for `kty`, or EC `alg`/`crv` mismatch |
 | JWKS007 | Warning | Duplicate `kid` within one key type |
