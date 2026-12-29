@@ -61,6 +61,15 @@ $script:AlgByKty = @{
         'ML-DSA-44-ES256', 'ML-DSA-65-ES256', 'ML-DSA-65-ES384', 'ML-DSA-87-ES384', 'ML-DSA-44-Ed25519')
 }
 
+# Length in bytes of an AKP "pub". ML-DSA: FIPS 204 table 2. Composites: the ML-DSA key followed by an
+# uncompressed EC point (65 bytes for P-256, 97 for P-384) or a 32-byte Ed25519 key.
+$script:AkpPubLen = @{
+    'ML-DSA-44' = 1312; 'ML-DSA-65' = 1952; 'ML-DSA-87' = 2592
+    'ML-DSA-44-ES256' = 1312 + 65; 'ML-DSA-65-ES256' = 1952 + 65; 'ML-DSA-65-ES384' = 1952 + 97; 'ML-DSA-87-ES384' = 2592 + 97
+    'ML-DSA-44-Ed25519' = 1312 + 32
+}
+$script:RegisteredAkpAlg = @('ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87')
+
 $script:EcCurveForAlg = @{ ES256 = 'P-256'; ES384 = 'P-384'; ES512 = 'P-521'; ES256K = 'secp256k1' }
 $script:EcCoordLen = @{ 'P-256' = 32; 'P-384' = 48; 'P-521' = 66; 'secp256k1' = 32 }
 

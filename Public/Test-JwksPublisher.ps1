@@ -9,7 +9,9 @@ function Test-JwksPublisher {
           JWKS001 Error     Not a JWK Set (no "keys" array)
           JWKS002 Critical  Private key material published
           JWKS003 Critical  Symmetric (oct) key published
-          JWKS004 Error     Required members missing or malformed for the key type
+          JWKS004 Error     Required members missing or malformed for the key type, or an EC coordinate
+                            or AKP public key of the wrong length (Warning for composite algorithms,
+                            which are still a draft)
           JWKS005 Error     RSA modulus under 2048 bits
           JWKS006 Error     alg inconsistent with kty / crv
           JWKS007 Warning   Duplicate kid within the same key type
@@ -142,6 +144,16 @@ function Get-JwksLintFinding {
                 foreach ($m in $script:RequiredJwkMembers[$kty]) {
                     try { $v = Get-JsonString $k $m; if ($null -eq $v) { & $add 'JWKS004' 'Error' $id "$kty key is missing required member '$m'." 'RFC 7518 section 6' } elseif ($m -cin 'n', 'e', 'x', 'y', 'k', 'pub') { $null = ConvertFrom-Base64Url $v } }
                     catch { & $add 'JWKS004' 'Error' $id "Member '$m' is malformed: $($_.Exception.Message)" 'RFC 7518 section 6' }
+                }
+            }
+            if ($kty -ceq 'AKP' -and $script:AkpPubLen.Keys -ccontains $info.Alg) {
+                $need = $script:AkpPubLen[$info.Alg]
+                $len = $null
+                # A missing or malformed pub is already reported above.
+                try { $pub = Get-JsonString $k 'pub'; if ($null -ne $pub) { $len = (ConvertFrom-Base64Url $pub).Length } } catch { Write-Verbose $_.Exception.Message }
+                if ($null -ne $len -and $len -ne $need) {
+                    if ($script:RegisteredAkpAlg -ccontains $info.Alg) { & $add 'JWKS004' 'Error' $id "AKP 'pub' is $len bytes; $($info.Alg) needs $need." 'RFC 9964; FIPS 204 table 2' }
+                    else { & $add 'JWKS004' 'Warning' $id "AKP 'pub' is $len bytes; $($info.Alg) needs $need. The algorithm is still a draft, so the key may follow another version of it." 'draft-ietf-jose-pq-composite-sigs-07 section 4.1' }
                 }
             }
             if ($kty -ceq 'EC' -and $info.Crv -and $script:EcCoordLen.ContainsKey($info.Crv)) {

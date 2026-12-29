@@ -11,6 +11,7 @@
 - New rule JWKS017 (Info): the discovery document advertises a second key set (`keys_uri`, OSKAN draft) that was not checked. `New-JwksPqcReport` records it per provider, is Amber until the URL is also given with `-Uri`, and reports the week it first appears as a change. The second key set is never fetched automatically.
 - New rule JWKS018 (Info): clients that send `Accept: application/jwks+json` get different key types from other clients (draft-campbell-accept-jwks). `Test-JwksPublisher` and `New-JwksPqcReport` now request an HTTP `jwks_uri` twice to check this; `Get-JwksKey` does not. The report shows post-quantum keys available only that way and flags their first appearance as a High-impact change.
 - `application/jwks+json` is accepted as a JWKS Content-Type (JWKS016).
+- `Test-JwksPublisher` checks the length of an `AKP` public key (JWKS004): an Error for ML-DSA-44, ML-DSA-65 and ML-DSA-87, and a Warning for the five composite algorithms in draft-ietf-jose-pq-composite-sigs.
 - JWKS and OIDC discovery fetches now have a 30 s timeout (headers and body) and a 1 MB response limit, enforced while streaming: an oversized Content-Length is refused up front and chunked bodies are aborted as soon as they pass the limit.
 - Response bodies are always decoded to text before parsing, so discovery documents and JWKS served as `application/octet-stream` (or with a BOM) resolve correctly.
 - A key with a number outside the .NET decimal range (such as `1e100`) in any member no longer makes `Get-JwksKey` and `Test-JwksPublisher` fail for the whole key set.
