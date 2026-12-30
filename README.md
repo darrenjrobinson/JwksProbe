@@ -10,7 +10,7 @@ JwksProbe is a PowerShell module that checks JSON Web Key Sets (JWKS) from both 
 The second check matters now. Identity providers will start adding post-quantum keys (ML-DSA, key type `AKP`, [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) to the JWKS they already publish. [RFC 7517 section 5](https://www.rfc-editor.org/rfc/rfc7517#section-5) says relying parties *SHOULD ignore* JWKs with key types they don't understand. A relying party that rejects the whole set instead is **ossified**. The day its IdP adds an ML-DSA key, every sign-in to that app fails, even though the token was signed with the same RSA key as yesterday. JwksProbe tells you which relying parties will break before that happens.
 
 ```powershell
-Install-Module JwksProbe            # once published; until then: Import-Module ./JwksProbe.psd1
+Install-Module JwksProbe            # from the PowerShell Gallery
 
 # What does my Entra tenant publish, and what will trip up relying parties?
 Test-JwksPublisher -TenantId contoso.onmicrosoft.com

@@ -1,0 +1,53 @@
+name: Publish
+# Push a tag such as v0.3.0 to publish that version to the PowerShell Gallery.
+# A manual run does everything except the publish.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the version
+        shell: pwsh
+        run: |
+          $version = (Test-ModuleManifest ./JwksProbe.psd1).Version.ToString()
+          "Module version: $version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+              if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag $env:GITHUB_REF_NAME does not match module version $version" }
+              git merge-base --is-ancestor HEAD origin/main
+              if ($LASTEXITCODE) { throw 'The tagged commit is not on main' }
+              if (-not (Select-String -Path CHANGELOG.md -Pattern "^## $([regex]::Escape($version))(\s|$)")) { throw "CHANGELOG.md has no section for $version" }
+          }
+      - name: Build the package folder
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'JwksProbe'
+          New-Item -ItemType Directory $package | Out-Null
+          foreach ($item in 'CHANGELOG.md', 'Examples', 'JwksProbe.Format.ps1xml', 'JwksProbe.psd1', 'JwksProbe.psm1', 'LICENSE', 'Private', 'Public', 'README.md') {
+              Copy-Item $item $package -Recurse -ErrorAction Stop
+          }
+          Import-Module "$package/JwksProbe.psd1" -ErrorAction Stop
+          Get-Command -Module JwksProbe | Format-Table Name, Version
+          Get-ChildItem $package -Recurse -File | ForEach-Object FullName
+      - name: Publish to the PowerShell Gallery
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          PSGALLERY_API_KEY: ${{ secrets.PSGALLERY_API_KEY }}
+        run: |
+          if (-not $env:PSGALLERY_API_KEY) { throw 'The PSGALLERY_API_KEY secret is not set' }
+          Publish-PSResource -Path (Join-Path $env:RUNNER_TEMP 'JwksProbe') -Repository PSGallery -ApiKey $env:PSGALLERY_API_KEY -ErrorAction Stop

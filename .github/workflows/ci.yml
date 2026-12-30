@@ -1,5 +1,11 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']   # tags are tested by publish.yml
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
