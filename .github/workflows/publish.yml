@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: publish
+  group: publish-${{ github.event_name }}-${{ github.ref }}   # one group per tag, so releases never cancel each other
   cancel-in-progress: false
 jobs:
   test:
