@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `New-JwksPqcReport` and `Test-JwksPublisher` decode each JWKS response once. The report decoded a provider's keys six times and `Test-JwksPublisher` three times, which could hold up a run on a very large key set. Findings and report output are unchanged.
+- A document whose top level is not a JSON object (such as an array of keys) is reported as JWKS001. `Test-JwksPublisher` failed with an exception on it, and `New-JwksPqcReport` recorded the provider as failed.
+
 ## 0.2.0
 
 - `New-JwksPqcReport`: weekly post-quantum readiness report (HTML for management, JSON for week-over-week comparison) covering identity provider key sets, verifier PQC readiness and an application register. Example register in `Examples/application-register.csv`.

@@ -64,8 +64,11 @@ function Test-JwksPublisher {
 function Get-JwksLintFinding {
     # Runs every rule over an already-resolved source (Resolve-JwksSource output), so callers
     # that also decode the keys (New-JwksPqcReport) lint exactly the copy they decoded.
-    param([Parameter(Mandatory)]$Source)
+    # Such a caller passes what it already has, so nothing is decoded twice: -KeySet (Read-JwksKeySet
+    # output for the source) and -FullSetComparison (Compare-JwksFullSet output, which may be $null).
+    param([Parameter(Mandatory)]$Source, $KeySet, $FullSetComparison)
     $src = $Source
+    $set = if ($KeySet) { $KeySet } else { Read-JwksKeySet -Json $src.Json -Source $src.Source }
     $findings = [System.Collections.Generic.List[psobject]]::new()
     $add = {
         param($Id, $Severity, $Kid, $Message, $Reference)
@@ -92,7 +95,7 @@ function Get-JwksLintFinding {
     if ($src.KeysUri) {
         & $add 'JWKS017' 'Info' $null "Discovery document advertises a second key set: $($script:SecondKeySetMember) '$($src.KeysUri)'. It was not checked. Keys for new algorithms, including post-quantum keys, may be published there and not at jwks_uri; check it with -Uri." 'OpenID OSKAN draft 00 section 3.1'
     }
-    $diff = Compare-JwksFullSet -Source $src
+    $diff = if ($PSBoundParameters.ContainsKey('FullSetComparison')) { $FullSetComparison } else { Compare-JwksFullSet -Source $src -KeySet $set }
     $draft = 'draft-campbell-accept-jwks-00 section 3.3'
     if ($diff.Error) { & $add 'JWKS018' 'Info' $null "Could not check whether clients that send Accept: $($script:FullSetMediaType) get extra key types: $($diff.Error)" $draft }
     elseif ($diff.Added.Count -or $diff.Missing.Count) {
@@ -102,21 +105,16 @@ function Get-JwksLintFinding {
         if (-not $diff.VariesOnAccept) { & $add 'JWKS018' 'Info' $null 'The key set differs by Accept header but the responses do not both include Vary: Accept, so a shared cache could give one kind of client the other kind''s keys.' $draft }
     }
 
-    $root = $null
-    try { $root = ConvertFrom-JwksJson $src.Json } catch { & $add 'JWKS001' 'Error' $null "Not valid JSON: $($_.Exception.Message)" 'RFC 7517 section 5' }
-    $keys = if ($null -ne $root) { Get-JsonMember $root 'keys' }
-    if ($null -ne $root -and ($root.ValueKind -ne 'Object' -or $null -eq $keys -or $keys.ValueKind -ne 'Array')) {
-        & $add 'JWKS001' 'Error' $null 'Top-level object has no "keys" array.' 'RFC 7517 section 5'
-    }
-    if ($null -ne $keys -and $keys.ValueKind -eq 'Array') {
-        $topExt = @($root.EnumerateObject() | Where-Object Name -cne 'keys' | ForEach-Object Name)
+    if ($set.ParseError) { & $add 'JWKS001' 'Error' $null "Not valid JSON: $($set.ParseError)" 'RFC 7517 section 5' }
+    elseif (-not $set.HasKeysArray) { & $add 'JWKS001' 'Error' $null 'Top-level object has no "keys" array.' 'RFC 7517 section 5' }
+    else {
+        $topExt = @($set.Root.EnumerateObject() | Where-Object Name -cne 'keys' | ForEach-Object Name)
         if ($topExt) { & $add 'JWKS012' 'Info' $null "JWK Set has extension members: $($topExt -join ', ')." 'RFC 7517 section 5' }
 
         $seen = @{}
-        $idx = -1
-        foreach ($k in $keys.EnumerateArray()) {
-            $idx++
-            $info = Get-JwkInfo -Jwk $k -Index $idx -Source $src.Source
+        for ($idx = 0; $idx -lt $set.Infos.Count; $idx++) {
+            $k = $set.Elements[$idx]
+            $info = $set.Infos[$idx]
             $id = if ($info.Kid) { $info.Kid } else { "keys[$idx]" }
             if ($k.ValueKind -ne 'Object') { & $add 'JWKS004' 'Error' $id "Entry is $($k.ValueKind), not a JWK object." 'RFC 7517 section 5'; continue }
 

@@ -289,29 +289,21 @@ function Get-PqcIssuerAssessment {
         $src = Resolve-JwksSource @Params -IncludeFullSet -ErrorAction Stop
         $a.JwksUri = if ($src.FinalUri) { $src.FinalUri } elseif ($src.JwksUri) { $src.JwksUri } else { $src.Source }
         $a.KeysUri = $src.KeysUri
-        $diff = Compare-JwksFullSet -Source $src
+        # Decoded once here and shared with the comparison and the lint rules.
+        $set = Read-JwksKeySet -Json $src.Json -Source $src.Source
+        $diff = Compare-JwksFullSet -Source $src -KeySet $set
         if ($diff) {
             $a.FullSetError = $diff.Error
             $a.FullSetAddedKeys = @($diff.Added | ForEach-Object { [pscustomobject][ordered]@{ Kid = $_.Kid; Label = Get-PqcKeyLabel $_; PostQuantum = Test-PqcKey $_ } })
             $a.FullSetPostQuantumKeys = @($a.FullSetAddedKeys | Where-Object PostQuantum).Count
         }
         $rank = @{ Info = 0; Warning = 1; Error = 2; Critical = 3 }
-        $findings = @(Get-JwksLintFinding -Source $src | Sort-Object { - $rank[$_.Severity] }, RuleId)
+        $findings = @(Get-JwksLintFinding -Source $src -KeySet $set -FullSetComparison $diff | Sort-Object { - $rank[$_.Severity] }, RuleId)
         $a.Findings = @($findings | ForEach-Object { [pscustomobject][ordered]@{ RuleId = $_.RuleId; Severity = $_.Severity; Kid = $_.Kid; Message = $_.Message } })
         foreach ($sev in 'Critical', 'Error', 'Warning', 'Info') { $a.FindingCounts[$sev] = @($findings | Where-Object Severity -eq $sev).Count }
 
-        $infos = @()
-        try {
-            $root = ConvertFrom-JwksJson $src.Json
-            $keys = Get-JsonMember $root 'keys'
-            if ($null -ne $keys -and $keys.ValueKind -eq 'Array') {
-                $idx = 0
-                $infos = @(foreach ($k in $keys.EnumerateArray()) { Get-JwkInfo -Jwk $k -Index $idx -Source $src.Source; $idx++ })
-            }
-        }
-        catch { Write-Verbose "Keys not decoded for '$Name': $($_.Exception.Message)" }
-
-        $a.PublishedKeys = @($infos | ForEach-Object {
+        # Nothing to list when the response is not a key set: $set.Infos is empty and JWKS001 says why.
+        $a.PublishedKeys = @($set.Infos | ForEach-Object {
                 [pscustomobject][ordered]@{
                     Kid          = $_.Kid
                     Kty          = $_.Kty

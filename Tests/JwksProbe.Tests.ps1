@@ -37,6 +37,9 @@ BeforeAll {
         param([string]$Jwks, [string]$Token)
         & (Get-Module JwksProbe) { param($j, $t) Invoke-ReferenceVerifier -JwksJson $j -Token $t -Issuer 'https://issuer.example' -Audience 'jwks-tolerance-test' } $Jwks $Token
     }
+
+    # The real key decoder. Tests that count how often keys are decoded mock Get-JwkInfo and pass each call on to it.
+    $script:realGetJwkInfo = & (Get-Module JwksProbe) { Get-Command Get-JwkInfo }
 }
 
 Describe 'Get-JwksKey' {
@@ -149,6 +152,12 @@ Describe 'Test-JwksPublisher' {
         $f = @(Test-JwksPublisher -Json (@{ keys = @([ordered]@{ kty = 'AKP'; kid = 'bad'; alg = $_; use = 'sig'; pub = 'AAAA' }) } | ConvertTo-Json -Depth 5))
         @($f | Where-Object { $_.RuleId -eq 'JWKS006' -and $_.Severity -eq 'Error' }) | Should -HaveCount 1
         @($f | Where-Object Message -like '*not an AKP algorithm this version knows*') | Should -HaveCount 0
+    }
+    It 'reports a document whose top level is not an object as JWKS001 (<_>)' -ForEach '[{"kty":"RSA"}]', '"x"', '5', 'null' {
+        $f = @(Test-JwksPublisher -Json $_)
+        $f | Should -HaveCount 1
+        $f[0].RuleId | Should -Be 'JWKS001'
+        $f[0].Message | Should -BeLike '*no "keys" array*'
     }
     It 'flags duplicate kids and use+key_ops together' {
         $a = (New-TestJwk -Kid 'dup').Jwk; $b = (New-TestJwk -Kid 'dup').Jwk; $b.key_ops = @('verify')
@@ -489,6 +498,21 @@ Describe 'Bounded HTTP fetch' -Tag 'LocalHttp' {
         $null = Test-JwksPublisher -Uri "$base/accept/differs"
         [int](Invoke-RestMethod "$base/full-hits") | Should -Be ($before + 1)
     }
+    It 'decodes each response once, however many checks read it (<_>)' -ForEach 'Test-JwksPublisher', 'New-JwksPqcReport' {
+        # '/accept/differs' gives 1 key by default and 2 to clients that send application/jwks+json,
+        # so there are 3 keys to decode. The mock counts the calls and passes them on.
+        Mock -ModuleName JwksProbe Get-JwkInfo { & $realGetJwkInfo -Jwk $Jwk -Index $Index -Source $Source }
+        if ($_ -eq 'Test-JwksPublisher') {
+            (Test-JwksPublisher -Uri "$base/accept/differs").RuleId | Should -Contain 'JWKS018'
+        }
+        else {
+            $idp = (New-JwksPqcReport -Uri "$base/accept/differs" -OutputPath ([IO.Path]::GetTempPath()) -NoCompare -WhatIf).IdentityProviders[0]
+            $idp.PublishedKeys.Kid | Should -Be 'k'
+            $idp.FullSetAddedKeys.Kid | Should -Be 'pq1'
+            $idp.Findings.RuleId | Should -Contain 'JWKS018'
+        }
+        Should -Invoke -ModuleName JwksProbe Get-JwkInfo -Exactly 3
+    }
     It 'shows post-quantum keys available on request in the PQC report without counting them as published' {
         $out = Join-Path ([IO.Path]::GetTempPath()) "jwksprobe-accept-$([guid]::NewGuid().ToString('N'))"
         try {
@@ -583,6 +607,22 @@ Describe 'New-JwksPqcReport' {
     It 'is Green when everything is PQC-ready' {
         $r = New-JwksPqcReport -Path $withPq -OssificationResult $ready -OutputPath (Join-Path $dir 'run3') -NoCompare
         $r.Status | Should -Be 'Green'
+    }
+    It 'decodes the keys of a file source once' {
+        Mock -ModuleName JwksProbe Get-JwkInfo { & $realGetJwkInfo -Jwk $Jwk -Index $Index -Source $Source }
+        $idp = (New-JwksPqcReport -Path $withPq -OutputPath $dir -NoCompare -WhatIf).IdentityProviders[0]
+        $idp.PublishedKeys.Kid | Should -Be 'rsa1', 'pq1'
+        $idp.Findings.RuleId | Should -Contain 'JWKS013'
+        Should -Invoke -ModuleName JwksProbe Get-JwkInfo -Exactly 2
+    }
+    It 'records a source whose top level is not an object as a JWKS001 finding, not as a failure' {
+        $array = Join-Path $dir 'array.jwks'
+        Set-Content -LiteralPath $array -Value '[{"kty":"RSA"}]'
+        $r = New-JwksPqcReport -Path $array -OutputPath $dir -NoCompare -WhatIf
+        $r.IdentityProviders[0].Status | Should -Be 'OK'
+        $r.IdentityProviders[0].Findings.RuleId | Should -Be 'JWKS001'
+        $r.IdentityProviders[0].KeyCount | Should -Be 0
+        $r.Status | Should -Be 'Amber'
     }
     It 'records a source that fails instead of stopping the run' {
         $r = New-JwksPqcReport -Path (Join-Path $dir 'missing.jwks') -OutputPath (Join-Path $dir 'run4') -NoCompare
