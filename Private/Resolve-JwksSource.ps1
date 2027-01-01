@@ -197,37 +197,62 @@ function Resolve-JwksSource {
     throw 'Specify one of -Uri, -Issuer, -TenantId, -Path or -Json.'
 }
 
+function Read-JwksKeySet {
+    <#
+        Parses one JWKS response and decodes each of its keys once (Get-JwkInfo). The lint rules, the
+        Accept comparison and the report all read this one result: decoding is the slow part, and a
+        1 MB response can hold tens of thousands of keys.
+        Invalid JSON and a document without a "keys" array are recorded (ParseError, HasKeysArray),
+        not thrown. Elements and Infos have one entry per member of "keys", in the same order: the
+        JSON element and what Get-JwkInfo made of it.
+    #>
+    [CmdletBinding()]
+    param([AllowNull()][AllowEmptyString()][string]$Json, [string]$Source)
+
+    $root = $null; $parseError = $null; $elements = @(); $infos = @()
+    try { $root = ConvertFrom-JwksJson $Json } catch { $parseError = $_.Exception.Message }
+    $keys = if ($null -ne $root -and $root.ValueKind -eq 'Object') { Get-JsonMember $root 'keys' }
+    $hasKeysArray = $null -ne $keys -and $keys.ValueKind -eq 'Array'
+    if ($hasKeysArray) {
+        $elements = @($keys.EnumerateArray())
+        $i = 0
+        $infos = @(foreach ($k in $elements) { Get-JwkInfo -Jwk $k -Index $i -Source $Source; $i++ })
+    }
+    [pscustomobject]@{ Root = $root; ParseError = $parseError; HasKeysArray = $hasKeysArray; Elements = $elements; Infos = $infos }
+}
+
 function Compare-JwksFullSet {
     <#
         Finds key types that clients sending Accept: application/jwks+json get and others do not (Added),
         and the reverse (Missing). Returns $null when there was no second request.
+        -KeySet is the default response, already decoded (Read-JwksKeySet), so only the second response
+        is decoded here.
         Key types are compared, not individual keys: during a rotation, or when a provider's servers
         are briefly out of step, two requests can return different keys of the same type whatever the
         Accept header (seen on Entra, December 2026).
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Source)
+    param([Parameter(Mandatory)]$Source, [Parameter(Mandatory)]$KeySet)
 
     $failed = { param($Message) [pscustomobject]@{ Error = $Message; Added = @(); Missing = @(); VariesOnAccept = $false } }
     if ($Source.FullSetError) { return & $failed $Source.FullSetError }
     if ($null -eq $Source.FullSetJson) { return }
 
-    $read = {
-        param($Json)
-        $root = ConvertFrom-JwksJson $Json
-        $keys = if ($root.ValueKind -eq 'Object') { Get-JsonMember $root 'keys' }
-        if ($null -eq $keys -or $keys.ValueKind -ne 'Array') { throw 'The response has no "keys" array.' }
-        $i = 0
-        foreach ($k in $keys.EnumerateArray()) { Get-JwkInfo -Jwk $k -Index $i -Source $Source.Source; $i++ }
-    }
+    # Why a decoded response is not a key set. Nothing when it is one.
+    $problem = { param($Set) if ($Set.ParseError) { $Set.ParseError } elseif (-not $Set.HasKeysArray) { 'The response has no "keys" array.' } }
     # An AKP key's type is only complete with its alg, and an EC or OKP key's with its crv.
     # Those members mean nothing on other key types, so they are left out there.
     $kind = { param($Info) "$($Info.Kty)|$(if ($Info.Kty -cin 'EC', 'OKP') { $Info.Crv } elseif ($Info.Kty -ceq 'AKP') { $Info.Alg })" }
 
     # A malformed default set is also reported as JWKS001. It must count as a failed comparison here, or
     # the report would take the absence of extra keys as their removal.
-    try { $default = @(& $read $Source.Json) } catch { return & $failed "The default response is not a key set: $($_.Exception.Message)" }
-    try { $full = @(& $read $Source.FullSetJson) } catch { return & $failed $_.Exception.Message }
+    $why = & $problem $KeySet
+    if ($why) { return & $failed "The default response is not a key set: $why" }
+    try { $fullSet = Read-JwksKeySet -Json $Source.FullSetJson -Source $Source.Source } catch { return & $failed $_.Exception.Message }
+    $why = & $problem $fullSet
+    if ($why) { return & $failed $why }
+    $default = $KeySet.Infos
+    $full = $fullSet.Infos
 
     # Hash sets, because a 1 MB response can hold tens of thousands of keys.
     $defaultKinds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
